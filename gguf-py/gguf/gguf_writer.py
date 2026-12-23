@@ -32,7 +32,7 @@ from .constants import (
     ExpertGatingFuncType,
 )
 
-from .quants import byteswap, quant_shape_from_byte_shape
+from .quants import byteswap, quant_shape_from_byte_shape, quant_shape_to_byte_shape
 
 logger = logging.getLogger(__name__)
 
@@ -364,7 +364,10 @@ class GGUFWriter:
                 raise ValueError("Only F16, F32, F64, I8, I16, I32, I64 tensors are supported for now")
         else:
             dtype = raw_dtype
-            if tensor_dtype == np.uint8:
+            if raw_dtype == GGMLQuantizationType.S3D8:
+                if (tensor_nbytes,) != quant_shape_to_byte_shape(tensor_shape, raw_dtype):
+                    raise ValueError(f"Invalid S3D8 size for {name}")
+            elif tensor_dtype == np.uint8:
                 tensor_shape = quant_shape_from_byte_shape(tensor_shape, raw_dtype)
 
         # make sure there is at least one tensor before splitting

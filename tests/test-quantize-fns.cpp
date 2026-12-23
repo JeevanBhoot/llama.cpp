@@ -560,6 +560,61 @@ static int test_ptq1_0_roundtrip(bool verbose) {
     return failed || byte_failures != 0;
 }
 
+// Exercise all 256 codes with exact INT8 activations and a partial final triplet.
+static int test_s3d8(bool verbose) {
+    constexpr int k = 257, n = 5, m = 5;
+    ggml_context * ctx = ggml_init({ 1024*1024, nullptr, false });
+    ggml_tensor * w = ggml_new_tensor_2d(ctx, GGML_TYPE_S3D8, k, n);
+    ggml_tensor * x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, k, m);
+    ggml_tensor * ids = ggml_new_tensor_1d(ctx, GGML_TYPE_I32, n);
+    GGML_ASSERT(ggml_nbytes(w) == 96 + 2*n + 2*272);
+
+    auto * table = (int8_t *) w->data;
+    auto * scales = (ggml_bf16_t *) (table + 96);
+    auto * codes = (uint8_t *) (scales + n);
+    for (int i = 0; i < 96; ++i) {
+        table[i] = i + 1;
+    }
+    for (int r = 0; r < n; ++r) {
+        scales[r] = ggml_fp32_to_bf16(r + 1);
+        ((int32_t *) ids->data)[r] = r;
+    }
+    for (int i = 0; i < m*k; ++i) {
+        ((float *) x->data)[i] = (i*17)%255 - 127;
+    }
+    float expected[m][n] = {};
+    float rows[n][k];
+    memset(codes, 0xff, 2*272);
+    for (int g = 0; g < 2; ++g) {
+        for (int j = 0; j < k; ++j) {
+            const int t = (j + g)%32;
+            const int signs = (j/32 + g)%8;
+            const int a = signs & 1, b = (signs >> 1) & 1, c = signs >> 2;
+            codes[g*272 + j] = (t << 1) | a | (b << 6) | ((a ^ c) << 7);
+            for (int l = 0; l < 3 && 3*g + l < n; ++l) {
+                const int r = 3*g + l;
+                rows[r][j] = (r + 1)*table[3*t + l]*((signs >> l) & 1 ? -1 : 1);
+                for (int i = 0; i < m; ++i) {
+                    expected[i][r] += rows[r][j]*((float *) x->data)[i*k + j];
+                }
+            }
+        }
+    }
+
+    ggml_tensor * out = ggml_mul_mat(ctx, w, x);
+    ggml_tensor * emb = ggml_get_rows(ctx, w, ids);
+    ggml_cgraph * graph = ggml_new_graph(ctx);
+    ggml_build_forward_expand(graph, out);
+    ggml_build_forward_expand(graph, emb);
+    const bool failed = ggml_graph_compute_with_ctx(ctx, graph, 2) != GGML_STATUS_SUCCESS ||
+        memcmp(out->data, expected, sizeof(expected)) != 0 || memcmp(emb->data, rows, sizeof(rows)) != 0;
+    ggml_free(ctx);
+    if (failed || verbose) {
+        printf("s3d8 packed matrix:                 %s\n", RESULT_STR[failed]);
+    }
+    return failed;
+}
+
 int main(int argc, char * argv[]) {
     bool verbose = false;
 
@@ -585,6 +640,7 @@ int main(int argc, char * argv[]) {
     num_failed += test_vec_dot_q8_0_nrc2_cancel(verbose);
     num_failed += test_quantize_imatrix_degenerate(verbose);
     num_failed += test_ptq1_0_roundtrip(verbose);
+    num_failed += test_s3d8(verbose);
 
     if (num_failed || verbose) {
         printf("%d tests failed\n", num_failed);

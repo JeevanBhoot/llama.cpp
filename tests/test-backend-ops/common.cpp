@@ -2,6 +2,7 @@
 #include "ggml-alloc.h"
 #include "ggml-backend.h"
 #include "ggml-cpp.h"
+#include "../../ggml/src/ggml-quants.h"
 
 #include <algorithm>
 #include <array>
@@ -122,6 +123,10 @@ void init_tensor_uniform(ggml_tensor * tensor, float min, float max) {
 
     if (tensor->type == GGML_TYPE_F32 || tensor->type == GGML_TYPE_I32) {
         ggml_backend_tensor_set(tensor, data.data(), 0, nels * sizeof(float));
+    } else if (tensor->type == GGML_TYPE_S3D8) {
+        std::vector<uint8_t> packed(ggml_nbytes(tensor));
+        ggml_quantize_chunk(tensor->type, data.data(), packed.data(), 0, tensor->ne[1], tensor->ne[0], nullptr);
+        ggml_backend_tensor_set(tensor, packed.data(), 0, packed.size());
     } else if (ggml_is_quantized(tensor->type) || ggml_needs_scale(tensor->type) || tensor->type == GGML_TYPE_F16 || tensor->type == GGML_TYPE_BF16) {
         GGML_ASSERT(nels % ggml_blck_size(tensor->type) == 0);
 
@@ -290,6 +295,14 @@ std::vector<float> tensor_to_float(const ggml_tensor * t) {
 
     std::vector<uint8_t> buf(ggml_nbytes(t));
     ggml_backend_tensor_get(t, buf.data(), 0, ggml_nbytes(t));
+
+    if (t->type == GGML_TYPE_S3D8) {
+        tv.resize(ggml_nelements(t));
+        for (int64_t i = 0; i < t->ne[1]; ++i) {
+            dequantize_row_s3d8(buf.data(), tv.data() + i*t->ne[0], t->ne[1], t->ne[0], i);
+        }
+        return tv;
+    }
 
     const auto * tt = ggml_get_type_traits(t->type);
     size_t bs = ggml_blck_size(t->type);

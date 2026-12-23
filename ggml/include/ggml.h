@@ -261,7 +261,8 @@ extern "C" {
         GGML_TYPE_Q2_0    = 42,
         GGML_TYPE_F8_E4M3 = 43,
         GGML_TYPE_PTQ1_0  = 143, // ternary, group 128
-        GGML_TYPE_COUNT   = 144,
+        GGML_TYPE_S3D8    = 144, // three output channels per byte
+        GGML_TYPE_COUNT   = 145,
     };
 
     // [TAG_GGML_PREC]
@@ -319,6 +320,7 @@ extern "C" {
         GGML_FTYPE_MOSTLY_Q2_0    = 28, // except 1d tensors
         GGML_FTYPE_MOSTLY_F8_E4M3 = 29, // except 1d tensors
         GGML_FTYPE_MOSTLY_PTQ1_0  = 129, // except 1d tensors
+        GGML_FTYPE_MOSTLY_S3D8    = 130,
     };
 
     // available tensor operations:
@@ -596,7 +598,8 @@ extern "C" {
 
     GGML_API int64_t ggml_blck_size(enum ggml_type type);
     GGML_API size_t  ggml_type_size(enum ggml_type type);             // size in bytes for all elements in a block
-    GGML_API size_t  ggml_row_size (enum ggml_type type, int64_t ne); // size in bytes for all elements in a row
+    GGML_API size_t  ggml_row_size (enum ggml_type type, int64_t ne); // logical row stride, use ggml_matrix_size for S3D8 storage
+    GGML_API size_t  ggml_matrix_size(enum ggml_type type, int64_t ncols, int64_t nrows); // includes matrix-level quantization data
 
     GGML_API const char * ggml_type_name(enum ggml_type type);
     GGML_API const char * ggml_op_name  (enum ggml_op   op);
@@ -2853,6 +2856,7 @@ extern "C" {
     GGML_API bool ggml_quantize_requires_imatrix(enum ggml_type type);
 
     // calls ggml_quantize_init internally (i.e. can allocate memory)
+    // S3D8 requires the whole matrix in one call with start = 0 and ggml_matrix_size() bytes of storage.
     GGML_API size_t ggml_quantize_chunk(
             enum ggml_type   type,
                const float * src,

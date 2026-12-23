@@ -134,7 +134,7 @@ static std::vector<tensor_config_t> get_tensor_configs(std::mt19937 & rng) {
 
         std::array<int64_t, GGML_MAX_DIMS> shape = {1, 1, 1, 1};
         shape[0] = (1 + rng() % 10) * ggml_blck_size(type);
-        const int n_dims = 1 + rng() % GGML_MAX_DIMS;
+        const int n_dims = type == GGML_TYPE_S3D8 ? 2 : 1 + rng() % GGML_MAX_DIMS;
         for (int i = 1; i < n_dims; ++i) {
             shape[i] = 1 + rng() % 10;
         }
@@ -476,15 +476,15 @@ static FILE * get_handcrafted_file(const unsigned int seed, const enum handcraft
             helper_write(file, offset);
         }
 
-        int64_t ne = shape[0];
+        int64_t nrows = 1;
         for (uint32_t i = 1; i < n_dims; ++i) {
-            ne *= shape[i];
+            nrows *= shape[i];
         }
         if (hft == HANDCRAFTED_TENSORS_ZERO_DIM) {
-            ne = 0;
+            nrows = 0;
         }
 
-        offset += GGML_PAD(ggml_row_size(type, ne), (uint64_t) alignment);
+        offset += GGML_PAD(ggml_matrix_size(type, shape[0], nrows), (uint64_t) alignment);
     }
 
     while (ftell(file) % alignment != 0) {
@@ -717,11 +717,11 @@ static bool handcrafted_check_tensors(const gguf_context * gguf_ctx, const unsig
             ok = false;
         }
 
-        int64_t ne = shape[0];
+        int64_t nrows = 1;
         for (size_t j = 1; j < GGML_MAX_DIMS; ++j) {
-            ne *= shape[j];
+            nrows *= shape[j];
         }
-        expected_offset += GGML_PAD(ggml_row_size(type, ne), alignment);
+        expected_offset += GGML_PAD(ggml_matrix_size(type, shape[0], nrows), alignment);
     }
 
     return ok;
@@ -742,11 +742,11 @@ static bool handcrafted_check_tensor_data(const gguf_context * gguf_ctx, const u
         const ggml_type                          type  = tensor_configs[i].first;
         const std::array<int64_t, GGML_MAX_DIMS> shape = tensor_configs[i].second;
 
-        int64_t ne = shape[0];
+        int64_t nrows = 1;
         for (size_t j = 1; j < GGML_MAX_DIMS; ++j) {
-            ne *= shape[j];
+            nrows *= shape[j];
         }
-        const size_t size = ggml_row_size(type, ne);
+        const size_t size = ggml_matrix_size(type, shape[0], nrows);
 
         const std::string name = "my_tensor_" + std::to_string(i);
         const size_t offset = gguf_get_tensor_offset(gguf_ctx, gguf_find_tensor(gguf_ctx, name.c_str()));
@@ -1013,7 +1013,7 @@ static struct random_gguf_context_result get_random_gguf_context(ggml_backend_t 
             continue;
         }
 
-        const int n_dims = 1 + rng() % GGML_MAX_DIMS;
+        const int n_dims = type == GGML_TYPE_S3D8 ? 2 : 1 + rng() % GGML_MAX_DIMS;
         int64_t ne[GGML_MAX_DIMS];
         // zero-sized dimensions (including dim 0, still a multiple of the block size) must survive the roundtrip
         ne[0] = (rng() % 11) * ggml_blck_size(type);

@@ -1365,6 +1365,12 @@ void ggml_compute_forward_mul_mat(
     const struct ggml_tensor * src0 = dst->src[0];
     const struct ggml_tensor * src1 = dst->src[1];
 
+    if (src0->type == GGML_TYPE_S3D8) {
+        ggml_compute_forward_mul_mat_s3d8(params, dst);
+        ggml_compute_forward_mul_mat_scale(params, dst);
+        return;
+    }
+
     // the FWHT writes F32 only, a BF16 dst takes the general path
     const int32_t hint = ggml_get_op_params_i32(dst, 1);
     if (hint == GGML_HINT_SRC0_IS_HADAMARD && !params->use_ref && dst->type == GGML_TYPE_F32) {
@@ -3083,6 +3089,10 @@ struct ggml_cplan ggml_graph_plan(
                     } break;
                 case GGML_OP_MUL_MAT:
                     {
+                        if (node->src[0]->type == GGML_TYPE_S3D8) {
+                            cur = ggml_nrows(node->src[1])*(GGML_PAD(node->src[1]->ne[0], 16) + sizeof(float));
+                            break;
+                        }
                         const enum ggml_type vec_dot_type = type_traits_cpu[node->src[0]->type].vec_dot_type;
                         if (node->src[1]->type != vec_dot_type) {
                             cur = ggml_row_size(vec_dot_type, ggml_nelements(node->src[1]));

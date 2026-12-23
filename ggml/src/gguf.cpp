@@ -732,6 +732,13 @@ static struct gguf_context * gguf_init_from_reader(const struct gguf_reader & gr
             const size_t  type_size = ggml_type_size(info.t.type);
             const int64_t blck_size = ggml_blck_size(info.t.type);
 
+            if (info.t.type == GGML_TYPE_S3D8 && (!ggml_is_matrix(&info.t) ||
+                    ggml_matrix_size(info.t.type, info.t.ne[0], info.t.ne[1]) == SIZE_MAX)) {
+                GGML_LOG_ERROR("%s: invalid S3D8 matrix '%s'\n", __func__, info.t.name);
+                ok = false;
+                break;
+            }
+
             // check that row size is divisible by block size
             if (blck_size == 0 || info.t.ne[0] % blck_size != 0) {
                 GGML_LOG_ERROR("%s: tensor '%s' of type %d (%s) has %" PRId64 " elements per row, "

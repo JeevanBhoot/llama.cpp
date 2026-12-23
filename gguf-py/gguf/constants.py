@@ -289,6 +289,7 @@ class Keys:
         IMAGE_TOKEN_ID     = "{arch}.ple.image_token_id"
 
     class Rope:
+        INTERLEAVED               = "{arch}.rope.interleaved"
         DIMENSION_COUNT           = "{arch}.rope.dimension_count"
         DIMENSION_COUNT_SWA       = "{arch}.rope.dimension_count_swa"
         DIMENSION_SECTIONS        = "{arch}.rope.dimension_sections"
@@ -7862,6 +7863,7 @@ class GGMLQuantizationType(IntEnum):
     Q2_0    = 42
     F8_E4M3 = 43
     PTQ1_0  = 143
+    S3D8    = 144
 
 
 class ExpertGatingFuncType(IntEnum):
@@ -7920,6 +7922,7 @@ class LlamaFileType(IntEnum):
     MOSTLY_Q2_0          = 41  # except 1d tensors
     MOSTLY_F8_E4M3       = 42  # except 1d tensors
     MOSTLY_PTQ1_0        = 143  # except 1d tensors
+    MOSTLY_S3D8          = 144
 
     GUESSED              = 1024  # not specified in the model file
 

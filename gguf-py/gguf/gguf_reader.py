@@ -362,8 +362,11 @@ class GGUFReader:
             for dim in dims.tolist():
                 n_elems *= int(dim)
             np_dims = tuple(reversed(dims.tolist()))
-            block_size, type_size = GGML_QUANT_SIZES[ggml_type]
-            n_bytes = n_elems * type_size // block_size
+            if ggml_type == GGMLQuantizationType.S3D8:
+                n_bytes, = quant_shape_to_byte_shape(np_dims, ggml_type)
+            else:
+                block_size, type_size = GGML_QUANT_SIZES[ggml_type]
+                n_bytes = n_elems * type_size // block_size
             data_offs = start_offs + int(offset_tensor[0])
             if data_offs + n_bytes > self.data.nbytes:
                 raise ValueError(f'Tensor {tensor_name} data exceeds file size {self.data.nbytes}')

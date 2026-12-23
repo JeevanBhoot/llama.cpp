@@ -11,7 +11,8 @@ import torch
 if TYPE_CHECKING:
     from torch import Tensor
 
-from .base import ModelBase, TextModel, gguf, logger
+from .base import LazyTorchTensor, ModelBase, TextModel, gguf, logger
+from .s3d8 import index_sqt, take_s3d8
 
 
 @ModelBase.register(
@@ -219,6 +220,10 @@ class LlamaModel(TextModel):
         return super().filter_tensors((name, gen))
 
     def index_tensors(self, remote_hf_model_id: str | None = None) -> dict[str, Callable[[], Tensor]]:
+        if remote_hf_model_id is None and (self.dir_model / "model.sqt").is_file():
+            if any(self.dir_model.glob("model*.safetensors")):
+                raise ValueError("Provide either model.sqt or safetensors in the model directory")
+            return index_sqt(self.dir_model / "model.sqt")
         tensors = super().index_tensors(remote_hf_model_id)
 
         # Handle Eagle3Speculator nested config
@@ -339,6 +344,26 @@ class LlamaModel(TextModel):
                 yield (self.format_tensor_name(gguf.MODEL_TENSOR.ROPE_FREQS), torch.tensor(rope_factors, dtype=torch.float32))
 
     def prepare_tensors(self):
+        names = [name.rsplit(".", 1)[0] for name in self.model_tensors
+                 if (name.endswith(".weight.packed") and name.removesuffix(".packed") + ".table" in self.model_tensors)
+                 or (name.endswith(".weight.master") and "_quantisation_meta" in self.model_tensors)]
+        if names:
+            if self.is_big_endian or self.fuse_qkv or self.hf_arch != "LlamaForCausalLM":
+                raise ValueError("S3D8 import requires little-endian Llama weights with separate Q, K and V")
+            meta = {}
+            if "_quantisation_meta" in self.model_tensors:
+                meta = json.loads(LazyTorchTensor.to_eager(self.model_tensors.pop("_quantisation_meta")()).numpy().tobytes())
+            # The HF Q/K permutation would split triplets. Use split-half RoPE instead.
+            self.undo_permute = False
+            self.gguf_writer.add_bool(gguf.Keys.Rope.INTERLEAVED.format(arch=self.gguf_writer.arch), False)
+            for name in names:
+                logger.info("Exporting S3D8 tensor %s", name)
+                data, shape = take_s3d8(self.model_tensors, name, meta)
+                self.gguf_writer.add_tensor(self.map_tensor_name(name), data, raw_shape=shape, raw_dtype=gguf.GGMLQuantizationType.S3D8)
+            for name in list(self.model_tensors):
+                if name.endswith(".weight.weight"):
+                    self.model_tensors[name.removesuffix(".weight")] = self.model_tensors.pop(name)
+
         # eagle3: collect d2t original dtype before parent converts tensors to F32
         eagle3_original_dtypes = {}
         if getattr(self, 'is_eagle3', False):
@@ -347,6 +372,8 @@ class LlamaModel(TextModel):
                     eagle3_original_dtypes[name] = data_torch.dtype
 
         super().prepare_tensors()
+        if names:
+            self.ftype = gguf.LlamaFileType.MOSTLY_S3D8
 
         # eagle3: write d2t as absolute target token ids
         if getattr(self, 'is_eagle3', False) and hasattr(self, '_eagle3_int_tensors'):

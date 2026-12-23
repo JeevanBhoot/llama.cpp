@@ -106,6 +106,40 @@ Check the per-tensor types and warnings instead of assuming every tensor in the 
 The existing `TQ1_0` CLI option and tensor ID 34 retain their original meaning.
 Support for the tensor encoding alone does not add any model-specific graph operations or transforms required by a checkpoint.
 
+## S3D8 weights on CPU
+
+[S3D8](https://arxiv.org/pdf/2608.21134) stores three output channels per byte. A matrix with `N` outputs and `K` inputs holds a 96-byte INT8 magnitude table, `N` BF16 scales and `ceil(N/3) * round_up(K, 16)` code bytes. The CPU multiplies these weights by per-token INT8 activations. It decodes triplets as needed and reuses them across prompt tokens.
+
+For trained weights, put the matching Hugging Face `LlamaForCausalLM` configuration and tokenizer in a directory with one of these files.
+
+- `model.sqt` from a version 3 text-only Llama-Mobile export.
+- `model.safetensors` with S3D8 `.packed`, `.table` and `.scale` tensors, or the training checkpoint with `_quantisation_meta`, `.master`, `.centroids` and any learned scales.
+
+Use the quantization checkpoint for GPTQ. A dense BF16 export lacks the saved codebooks. The converter preserves packed triplets and uses split-half RoPE for the original Hugging Face Q and K channel order. Import requires little-endian output and separate Q, K and V projections.
+
+```bash
+python3 convert_hf_to_gguf.py ./s3d8-text --outfile model-s3d8.gguf --outtype bf16 --use-temp-file
+```
+
+For a dense GGUF, `llama-quantize` fits one codebook per matrix using sampled k-means. Each matrix must fit in the quantization buffer. Direct quantization can severely degrade quality. Check perplexity before deployment. The second example keeps sensitive projections at higher precision for a Llama model with tied embeddings.
+
+```bash
+./build/bin/llama-quantize model-bf16.gguf model-s3d8.gguf S3D8
+./build/bin/llama-quantize --token-embedding-type q5_k --tensor-type 'attn_.*=q5_k' --tensor-type 'ffn_down=q5_k' model-bf16.gguf model-mixed.gguf S3D8
+```
+
+To test the native CPU kernels on Apple silicon, run these commands from the repository root. This build uses NEON dot products on Arm CPUs with dot product support.
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON -DGGML_METAL=OFF -DGGML_BLAS=OFF -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_SERVER=OFF
+cmake --build build -j --target llama-quantize llama-simple llama-bench test-quantize-fns test-backend-ops test-gguf
+./build/bin/test-quantize-fns -v
+./build/bin/test-backend-ops test -b CPU -p s3d8
+./build/bin/test-gguf
+./build/bin/llama-simple -m model-s3d8.gguf -ngl 0 -n 32 "The capital of France is"
+./build/bin/llama-bench -m model-s3d8.gguf -ngl 0 -t 8 -p 128 -n 64 -b 128 -ub 128 -r 5 --repack 0
+```
+
 ## (Optional) Convert the multimodal components
 
 llama.cpp will convert the LLM portion of the source model, which is enough for conversational applications. If the model accepts multimodal inputs and you wish to take advantage of them, you need to create a separate GGUF file. This file is generically known as `mmproj`, for "multimedia projector"; however, it may contain various components such as vision or audio encoders in addition to projections.

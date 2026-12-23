@@ -2499,6 +2499,131 @@ void dequantize_row_tq2_0(const block_tq2_0 * GGML_RESTRICT x, float * GGML_REST
     }
 }
 
+static inline float s3d8_distance(const float * a, const float * b) {
+    const float x = a[0] - b[0];
+    const float y = a[1] - b[1];
+    const float z = a[2] - b[2];
+    return x*x + y*y + z*z;
+}
+
+static inline int s3d8_nearest(const float * v, float table[32][3]) {
+    int best = 0;
+    float error = FLT_MAX;
+    for (int i = 0; i < 32; ++i) {
+        const float d = s3d8_distance(v, table[i]);
+        if (d < error) {
+            error = d;
+            best = i;
+        }
+    }
+    return best;
+}
+
+static inline uint8_t s3d8_vector(const float * x, const ggml_bf16_t * scales, int64_t n, int64_t k, int64_t row, int64_t col, float * v) {
+    int signs = 0;
+    for (int lane = 0; lane < 3; ++lane) {
+        const int64_t r = row + lane;
+        const float w = r < n && col < k ? x[r*k + col] : 0.0f;
+        const float s = r < n ? GGML_BF16_TO_FP32(scales[r]) : 0.0f;
+        v[lane] = s == 0.0f ? 0.0f : fabsf(w)/s;
+        signs |= (w < 0.0f) << lane;
+    }
+    return (signs & 1) | ((signs & 2) << 5) | (((signs ^ (signs >> 2)) & 1) << 7);
+}
+
+size_t quantize_s3d8(const float * x, void * dst, int64_t nrows, int64_t ncols) {
+    const size_t size = ggml_matrix_size(GGML_TYPE_S3D8, ncols, nrows);
+    GGML_ASSERT(size > 0 && size != SIZE_MAX);
+    int8_t * magnitudes = (int8_t *) dst;
+    ggml_bf16_t * scales = (ggml_bf16_t *) (magnitudes + 96);
+    uint8_t * codes = (uint8_t *) (scales + nrows);
+    const int64_t stride = GGML_PAD(ncols, 16);
+
+    for (int64_t r = 0; r < nrows; ++r) {
+        float amax = 0.0f;
+        for (int64_t c = 0; c < ncols; ++c) {
+            amax = MAX(amax, fabsf(x[r*ncols + c]));
+        }
+        scales[r] = GGML_FP32_TO_BF16(amax/127.0f);
+    }
+
+    // Fit a single codebook with k-means++ and Lloyd iterations on a bounded sample.
+    const int64_t count = ((nrows + 2)/3)*ncols;
+    const int ns = (int) MIN(count, 16384);
+    float (*sample)[4] = malloc(ns*sizeof(*sample));
+    GGML_ASSERT(sample);
+    uint32_t rng = 1;
+    for (int i = 0; i < ns; ++i) {
+        rng = rng*1664525u + 1013904223u;
+        const int64_t j = count == ns ? i : (int64_t) (count*(rng/4294967296.0));
+        s3d8_vector(x, scales, nrows, ncols, 3*(j/ncols), j%ncols, sample[i]);
+        sample[i][3] = FLT_MAX;
+    }
+
+    float table[32][3];
+    int next = 0;
+    for (int t = 0; t < 32; ++t) {
+        memcpy(table[t], sample[next], sizeof(table[t]));
+        double total = 0;
+        for (int i = 0; i < ns; ++i) {
+            const float d = s3d8_distance(table[t], sample[i]);
+            sample[i][3] = MIN(sample[i][3], d);
+            total += (double) sample[i][3];
+        }
+        rng = rng*1664525u + 1013904223u;
+        double target = total*(rng/4294967296.0);
+        for (next = 0; next < ns - 1 && target > (double) sample[next][3]; ++next) {
+            target -= (double) sample[next][3];
+        }
+    }
+    for (int iter = 0; iter < 16; ++iter) {
+        float sums[32][3] = {0};
+        int counts[32] = {0};
+        for (int i = 0; i < ns; ++i) {
+            const int t = s3d8_nearest(sample[i], table);
+            ++counts[t];
+            for (int l = 0; l < 3; ++l) {
+                sums[t][l] += sample[i][l];
+            }
+        }
+        for (int t = 0; t < 32; ++t) {
+            if (counts[t] > 0) {
+                for (int l = 0; l < 3; ++l) {
+                    table[t][l] = sums[t][l]/counts[t];
+                }
+            }
+        }
+    }
+    free(sample);
+    for (int t = 0; t < 32; ++t) {
+        for (int l = 0; l < 3; ++l) {
+            table[t][l] = MIN(127.0f, nearbyintf(table[t][l]));
+            magnitudes[3*t + l] = (int8_t) table[t][l];
+        }
+    }
+    for (int64_t r = 0; r < nrows; r += 3) {
+        for (int64_t c = 0; c < stride; ++c) {
+            float v[3];
+            const uint8_t signs = s3d8_vector(x, scales, nrows, ncols, r, c, v);
+            codes[(r/3)*stride + c] = signs | (s3d8_nearest(v, table) << 1);
+        }
+    }
+    return size;
+}
+
+void dequantize_row_s3d8(const void * src, float * dst, int64_t nrows, int64_t ncols, int64_t row) {
+    const int8_t * table = (const int8_t *) src;
+    const ggml_bf16_t * scales = (const ggml_bf16_t *) (table + 96);
+    const uint8_t * codes = (const uint8_t *) (scales + nrows) + (row/3)*GGML_PAD(ncols, 16);
+    const float scale = GGML_BF16_TO_FP32(scales[row]);
+    const int lane = row%3;
+    for (int64_t c = 0; c < ncols; ++c) {
+        const uint8_t p = codes[c];
+        const int sign = lane == 0 ? p & 1 : lane == 1 ? (p >> 6) & 1 : (p ^ (p >> 7)) & 1;
+        dst[c] = (sign ? -scale : scale)*table[3*((p >> 1) & 31) + lane];
+    }
+}
+
 // ====================== Ternary, group 128 (de)-quantization
 // qs is 24 bytes, which the TQ1_0 32-then-16 byte staging cannot cover, so the
 // stages are 32/16/8. With a 48-byte qs this is the same as TQ1_0.
@@ -5808,6 +5933,17 @@ bool ggml_validate_row_data(enum ggml_type type, const void * data, size_t nbyte
             {
                 VALIDATE_ROW_DATA_D_F16_IMPL(block_tq2_0, data, nb);
             } break;
+        case GGML_TYPE_S3D8:
+            // The loader checks the BF16 scales using the matrix shape.
+            if (nbytes < 96) {
+                return false;
+            }
+            for (int i = 0; i < 96; ++i) {
+                if (((const int8_t *) data)[i] < 0) {
+                    return false;
+                }
+            }
+            break;
         case GGML_TYPE_PTQ1_0:
             {
                 VALIDATE_ROW_DATA_D_F16_IMPL(block_ptq1_0, data, nb);

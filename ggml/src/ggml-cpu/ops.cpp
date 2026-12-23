@@ -2,6 +2,7 @@
 
 #include "ggml-cpu.h"
 #include "ggml-impl.h"
+#include "ggml-quants.h"
 #include "binary-ops.h"
 #include "simd-gemm.h"
 #include "ggml.h"
@@ -30,10 +31,11 @@ static void ggml_compute_forward_dup_same_cont(
     const int nth = params->nth; // number of threads
 
     // parallelize by blocks
-    const int nk = ggml_nelements(src0)/ggml_blck_size(src0->type);
-    const int dr = (nk + nth - 1) / nth;
-    const int k0 = dr * ith;
-    const int k1 = MIN(k0 + dr, nk);
+    GGML_ASSERT(ggml_nbytes(dst) == ggml_nbytes(src0));
+    const size_t nk = ggml_nbytes(src0)/nb0;
+    const size_t dr = (nk + nth - 1) / nth;
+    const size_t k0 = dr * ith;
+    const size_t k1 = MIN(k0 + dr, nk);
 
     if (k0 < k1) {
         memcpy(
@@ -5411,6 +5413,150 @@ void ggml_compute_forward_cont(
     ggml_compute_forward_dup(params, dst);
 }
 
+// Decode each triplet once for a tile of input vectors.
+template<int M>
+static void ggml_s3d8_dot(const uint8_t * codes, const int8_t lut[3][64], const int8_t * x, int64_t stride, int32_t sums[M][3], bool use_ref) {
+    int64_t k = 0;
+#if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
+    if (!use_ref) {
+        const int8x16x4_t t0 = vld1q_s8_x4(lut[0]);
+        const int8x16x4_t t1 = vld1q_s8_x4(lut[1]);
+        const int8x16x4_t t2 = vld1q_s8_x4(lut[2]);
+        int32x4_t acc[M][3] = {};
+        for (; k < stride; k += 16) {
+            const uint8x16_t p = vld1q_u8(codes + k);
+            const uint8x16_t i0 = vandq_u8(p, vdupq_n_u8(63));
+            const uint8x16_t i1 = vandq_u8(vshrq_n_u8(p, 1), vdupq_n_u8(63));
+            const uint8x16_t i2 = veorq_u8(i0, vshrq_n_u8(p, 7));
+            const int8x16_t w0 = vqtbl4q_s8(t0, i0);
+            const int8x16_t w1 = vqtbl4q_s8(t1, i1);
+            const int8x16_t w2 = vqtbl4q_s8(t2, i2);
+            for (int m = 0; m < M; ++m) {
+                const int8x16_t a = vld1q_s8(x + m*stride + k);
+                acc[m][0] = vdotq_s32(acc[m][0], a, w0);
+                acc[m][1] = vdotq_s32(acc[m][1], a, w1);
+                acc[m][2] = vdotq_s32(acc[m][2], a, w2);
+            }
+        }
+        for (int m = 0; m < M; ++m) {
+            for (int l = 0; l < 3; ++l) {
+                sums[m][l] = vaddvq_s32(acc[m][l]);
+            }
+        }
+    }
+#elif defined(__AVX512VBMI__) && defined(__AVX512VNNI__)
+    if (!use_ref) {
+        const __m512i t0 = _mm512_loadu_si512(lut[0]);
+        const __m512i t1 = _mm512_loadu_si512(lut[1]);
+        const __m512i t2 = _mm512_loadu_si512(lut[2]);
+        const __m512i bias = _mm512_set1_epi8(-128);
+        __m512i acc[M][3] = {};
+        __m512i offset[3] = {};
+        for (; k + 64 <= stride; k += 64) {
+            const __m512i p = _mm512_loadu_si512(codes + k);
+            const __m512i i2 = _mm512_xor_si512(p, _mm512_and_si512(_mm512_srli_epi16(p, 7), _mm512_set1_epi8(1)));
+            const __m512i w[] = { _mm512_permutexvar_epi8(p, t0), _mm512_permutexvar_epi8(_mm512_srli_epi16(p, 1), t1),
+                                  _mm512_permutexvar_epi8(i2, t2) };
+            // VNNI takes unsigned activations. Subtract their common bias once per triplet.
+            for (int l = 0; l < 3; ++l) {
+                offset[l] = _mm512_dpbusd_epi32(offset[l], bias, w[l]);
+            }
+            for (int m = 0; m < M; ++m) {
+                const __m512i a = _mm512_xor_si512(_mm512_loadu_si512(x + m*stride + k), bias);
+                for (int l = 0; l < 3; ++l) {
+                    acc[m][l] = _mm512_dpbusd_epi32(acc[m][l], a, w[l]);
+                }
+            }
+        }
+        for (int m = 0; m < M; ++m) {
+            for (int l = 0; l < 3; ++l) {
+                sums[m][l] = _mm512_reduce_add_epi32(_mm512_sub_epi32(acc[m][l], offset[l]));
+            }
+        }
+    }
+#else
+    GGML_UNUSED(use_ref);
+#endif
+    for (; k < stride; ++k) {
+        const uint8_t p = codes[k];
+        const int w0 = lut[0][p & 63];
+        const int w1 = lut[1][(p >> 1) & 63];
+        const int w2 = lut[2][(p & 63) ^ (p >> 7)];
+        for (int m = 0; m < M; ++m) {
+            const int a = x[m*stride + k];
+            sums[m][0] += a*w0;
+            sums[m][1] += a*w1;
+            sums[m][2] += a*w2;
+        }
+    }
+}
+
+void ggml_compute_forward_mul_mat_s3d8(const ggml_compute_params * params, ggml_tensor * dst) {
+    const ggml_tensor * w = dst->src[0];
+    const ggml_tensor * x = dst->src[1];
+    GGML_ASSERT(ggml_is_matrix(w) && ggml_is_contiguous(w));
+    GGML_ASSERT(x->type == GGML_TYPE_F32 && x->nb[0] == sizeof(float));
+    GGML_ASSERT(dst->type == GGML_TYPE_F32 && ggml_is_contiguous(dst));
+    const int64_t k = w->ne[0];
+    const int64_t n = w->ne[1];
+    const int64_t m = ggml_nrows(x);
+    const int64_t stride = GGML_PAD(k, 16);
+    const int8_t * table = (const int8_t *) w->data;
+    const ggml_bf16_t * scales = (const ggml_bf16_t *) (table + 96);
+    const uint8_t * codes = (const uint8_t *) (scales + n);
+    float * xs = (float *) params->wdata;
+    int8_t * q = (int8_t *) (xs + m);
+    GGML_ASSERT(params->wsize >= m*(stride + sizeof(float)));
+
+    for (int64_t i = params->ith; i < m; i += params->nth) {
+        const int64_t i2 = i/x->ne[1];
+        const float * row = (const float *) ((const char *) x->data + i%x->ne[1]*x->nb[1] +
+                i2%x->ne[2]*x->nb[2] + i2/x->ne[2]*x->nb[3]);
+        float amax = 0.0f;
+        for (int64_t j = 0; j < k; ++j) {
+            amax = std::max(amax, fabsf(row[j]));
+        }
+        xs[i] = GGML_BF16_TO_FP32(GGML_FP32_TO_BF16(amax/127.0f));
+        for (int64_t j = 0; j < k; ++j) {
+            const float a = xs[i] == 0.0f ? 0.0f : nearbyintf(row[j]/xs[i]);
+            q[i*stride + j] = (int8_t) std::clamp(a, -127.0f, 127.0f);
+        }
+        memset(q + i*stride + k, 0, stride - k);
+    }
+
+    int8_t lut[3][64];
+    for (int t = 0; t < 32; ++t) {
+        for (int l = 0; l < 3; ++l) {
+            const int i = l == 1 ? t : 2*t;
+            lut[l][i] = table[3*t + l];
+            lut[l][i + (l == 1 ? 32 : 1)] = -table[3*t + l];
+        }
+    }
+    ggml_barrier(params->threadpool);
+
+    const int64_t groups = (n + 2)/3;
+    const int64_t begin = groups*params->ith/params->nth;
+    const int64_t end = groups*(params->ith + 1)/params->nth;
+    for (int64_t g = begin; g < end; ++g) {
+        for (int64_t i = 0; i < m;) {
+            int32_t sums[4][3] = {};
+            const int tile = i + 4 <= m ? 4 : 1;
+            if (tile == 4) {
+                ggml_s3d8_dot<4>(codes + g*stride, lut, q + i*stride, stride, sums, params->use_ref);
+            } else {
+                ggml_s3d8_dot<1>(codes + g*stride, lut, q + i*stride, stride, sums, params->use_ref);
+            }
+            for (int j = 0; j < tile; ++j) {
+                for (int l = 0; l < 3 && 3*g + l < n; ++l) {
+                    const int64_t r = 3*g + l;
+                    ((float *) dst->data)[(i + j)*n + r] = sums[j][l]*xs[i + j]*GGML_BF16_TO_FP32(scales[r]);
+                }
+            }
+            i += tile;
+        }
+    }
+}
+
 // ggml_compute_forward_get_rows
 
 static void ggml_compute_forward_get_rows_q(
@@ -5451,9 +5597,12 @@ static void ggml_compute_forward_get_rows_q(
 
         GGML_ASSERT(i01 >= 0 && i01 < ne01);
 
-        dequantize_row_q(
-                (const void *) ((char *) src0->data + i01*nb01 + i11*nb02 + i12*nb03),
-                     (float *) ((char *)  dst->data + i10*nb1  + i11*nb2  + i12*nb3), nc);
+        float * out = (float *) ((char *) dst->data + i10*nb1 + i11*nb2 + i12*nb3);
+        if (type == GGML_TYPE_S3D8) {
+            dequantize_row_s3d8(src0->data, out, ne01, nc, i01);
+        } else {
+            dequantize_row_q((const char *) src0->data + i01*nb01 + i11*nb02 + i12*nb03, out, nc);
+        }
     }
 }
 
@@ -5605,6 +5754,7 @@ void ggml_compute_forward_get_rows(
         case GGML_TYPE_Q6_K:
         case GGML_TYPE_TQ1_0:
         case GGML_TYPE_TQ2_0:
+        case GGML_TYPE_S3D8:
         case GGML_TYPE_PTQ1_0:
         case GGML_TYPE_IQ2_XXS:
         case GGML_TYPE_IQ2_XS:
@@ -6313,6 +6463,7 @@ void ggml_compute_forward_clamp(
         case GGML_TYPE_Q6_K:
         case GGML_TYPE_TQ1_0:
         case GGML_TYPE_TQ2_0:
+        case GGML_TYPE_S3D8:
         case GGML_TYPE_PTQ1_0:
         case GGML_TYPE_IQ2_XXS:
         case GGML_TYPE_IQ2_XS:

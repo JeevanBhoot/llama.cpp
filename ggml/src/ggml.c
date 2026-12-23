@@ -942,6 +942,13 @@ static const struct ggml_type_traits type_traits[GGML_TYPE_COUNT] = {
         .to_float                 = (ggml_to_float_t) dequantize_row_tq2_0,
         .from_float_ref           = (ggml_from_float_t) quantize_row_tq2_0_ref,
     },
+    [GGML_TYPE_S3D8] = {
+        // Logical strides only. The codebook and packed bytes span multiple rows.
+        .type_name                = "s3d8",
+        .blck_size                = 1,
+        .type_size                = 1,
+        .is_quantized             = true,
+    },
     [GGML_TYPE_PTQ1_0] = {
         .type_name                = "ptq1_0",
         .blck_size                = QK_PTQ1_0,
@@ -1333,6 +1340,10 @@ size_t ggml_nbytes(const struct ggml_tensor * tensor) {
         }
     }
 
+    if (tensor->type == GGML_TYPE_S3D8) {
+        return ggml_matrix_size(tensor->type, tensor->ne[0], tensor->ne[1]);
+    }
+
     size_t nbytes;
     const size_t blck_size = ggml_blck_size(tensor->type);
     if (blck_size == 1) {
@@ -1372,6 +1383,25 @@ size_t ggml_row_size(enum ggml_type type, int64_t ne) {
     assert(type < GGML_TYPE_COUNT);
     assert(ne % ggml_blck_size(type) == 0);
     return ggml_type_size(type)*ne/ggml_blck_size(type);
+}
+
+size_t ggml_matrix_size(enum ggml_type type, int64_t ncols, int64_t nrows) {
+    if (ncols < 0 || nrows < 0) {
+        return SIZE_MAX;
+    }
+    if (type == GGML_TYPE_S3D8) {
+        if (ncols == 0 || nrows == 0) {
+            return 0;
+        }
+        // One 32 x 3 magnitude table, one BF16 scale per row, then one byte per output triplet.
+        // Limit the reduction to the range of a signed 32-bit dot product.
+        if (ncols > INT32_MAX/(127*128) || nrows > INT32_MAX) {
+            return SIZE_MAX;
+        }
+        const uint64_t size = 96 + 2*nrows + ((nrows + 2)/3)*GGML_PAD(ncols, 16);
+        return size > SIZE_MAX ? SIZE_MAX : (size_t) size;
+    }
+    return ggml_row_size(type, ncols)*nrows;
 }
 
 const char * ggml_type_name(enum ggml_type type) {
@@ -1477,6 +1507,7 @@ enum ggml_type ggml_ftype_to_ggml_type(enum ggml_ftype ftype) {
         case GGML_FTYPE_MOSTLY_Q1_0:          wtype = GGML_TYPE_Q1_0;  break;
         case GGML_FTYPE_MOSTLY_Q2_0:          wtype = GGML_TYPE_Q2_0;  break;
         case GGML_FTYPE_MOSTLY_PTQ1_0:        wtype = GGML_TYPE_PTQ1_0; break;
+        case GGML_FTYPE_MOSTLY_S3D8:          wtype = GGML_TYPE_S3D8; break;
         case GGML_FTYPE_MOSTLY_Q5_0:          wtype = GGML_TYPE_Q5_0;  break;
         case GGML_FTYPE_MOSTLY_Q5_1:          wtype = GGML_TYPE_Q5_1;  break;
         case GGML_FTYPE_MOSTLY_Q8_0:          wtype = GGML_TYPE_Q8_0;  break;
@@ -1563,6 +1594,9 @@ bool ggml_is_contiguous_to_3(const struct ggml_tensor * tensor) {
 }
 
 bool ggml_is_contiguously_allocated(const struct ggml_tensor * tensor) {
+    if (tensor->type == GGML_TYPE_S3D8) {
+        return ggml_is_contiguous(tensor);
+    }
     return ggml_nbytes(tensor) == ggml_nelements(tensor) * ggml_type_size(tensor->type)/ggml_blck_size(tensor->type);
 }
 
@@ -1857,8 +1891,13 @@ static struct ggml_tensor * ggml_new_tensor_impl(
         }
     }
 
-    size_t data_size = ggml_row_size(type, ne[0]);
-    for (int i = 1; i < n_dims; i++) {
+    if (type == GGML_TYPE_S3D8) {
+        GGML_ASSERT((n_dims < 3 || ne[2] == 1) && (n_dims < 4 || ne[3] == 1));
+        GGML_ASSERT(view_src == NULL || (view_offs == 0 && ne[0] == view_src->ne[0] && n_dims >= 2 && ne[1] == view_src->ne[1]));
+    }
+    size_t data_size = ggml_matrix_size(type, ne[0], n_dims > 1 ? ne[1] : 1);
+    GGML_ASSERT(data_size != SIZE_MAX);
+    for (int i = 2; i < n_dims; i++) {
         data_size *= ne[i];
     }
 
@@ -8374,6 +8413,11 @@ size_t ggml_quantize_chunk(
     GGML_ASSERT(start % n_per_row == 0);
 
     ggml_quantize_init(type); // this is noop if already initialized
+
+    if (type == GGML_TYPE_S3D8) {
+        GGML_ASSERT(start == 0);
+        return quantize_s3d8(src, dst, nrows, n_per_row);
+    }
 
     const size_t start_row = start / n_per_row;
     const size_t row_size  = ggml_row_size(type, n_per_row);

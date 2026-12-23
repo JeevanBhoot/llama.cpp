@@ -12,6 +12,13 @@ import numpy as np
 
 
 def quant_shape_to_byte_shape(shape: Sequence[int], quant_type: GGMLQuantizationType) -> tuple[int, ...]:
+    if quant_type == GGMLQuantizationType.S3D8:
+        if len(shape) < 2 or any(d != 1 for d in shape[:-2]):
+            raise ValueError("S3D8 requires a matrix")
+        n, k = shape[-2:]
+        if not (0 <= n <= 0x7FFFFFFF and 0 <= k <= 0x7FFFFFFF // (127 * 128)):
+            raise ValueError("Invalid S3D8 matrix dimensions")
+        return (96 + 2*n + ((n + 2)//3)*((k + 15)//16)*16,) if n and k else (0,)
     block_size, type_size = GGML_QUANT_SIZES[quant_type]
     if shape[-1] % block_size != 0:
         raise ValueError(f"Quantized tensor row size ({shape[-1]}) is not a multiple of {quant_type.name} block size ({block_size})")
@@ -19,6 +26,8 @@ def quant_shape_to_byte_shape(shape: Sequence[int], quant_type: GGMLQuantization
 
 
 def quant_shape_from_byte_shape(shape: Sequence[int], quant_type: GGMLQuantizationType) -> tuple[int, ...]:
+    if quant_type == GGMLQuantizationType.S3D8:
+        raise ValueError("S3D8 requires the logical matrix shape")
     block_size, type_size = GGML_QUANT_SIZES[quant_type]
     if shape[-1] % type_size != 0:
         raise ValueError(f"Quantized tensor bytes per row ({shape[-1]}) is not a multiple of {quant_type.name} type size ({type_size})")

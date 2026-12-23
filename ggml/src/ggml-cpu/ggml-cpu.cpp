@@ -440,6 +440,15 @@ static bool ggml_backend_cpu_device_supports_op(ggml_backend_dev_t dev, const st
         }
     }
 
+    if (src0 && src0->type == GGML_TYPE_S3D8) {
+        return ggml_is_matrix(src0) && ggml_is_contiguous(src0) && (
+            (op->op == GGML_OP_MUL_MAT && src1->type == GGML_TYPE_F32 && src1->nb[0] == sizeof(float) && op->type == GGML_TYPE_F32) ||
+            (op->op == GGML_OP_GET_ROWS && src1->type == GGML_TYPE_I32));
+    }
+    if ((src1 && src1->type == GGML_TYPE_S3D8) || (op->type == GGML_TYPE_S3D8 && op->op != GGML_OP_NONE)) {
+        return false;
+    }
+
     switch (op->op) {
         case GGML_OP_FLASH_ATTN_EXT:
             // Q is read as F32 (a BF16 Q is not supported yet)
