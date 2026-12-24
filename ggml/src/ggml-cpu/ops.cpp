@@ -5413,6 +5413,48 @@ void ggml_compute_forward_cont(
     ggml_compute_forward_dup(params, dst);
 }
 
+#if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
+static inline int8x16x3_t ggml_s3d8_decode(const uint8_t * codes, int8x16x4_t t0, int8x16x4_t t1, int8x16x4_t t2) {
+    const uint8x16_t p = vld1q_u8(codes);
+    const uint8x16_t i0 = vandq_u8(p, vdupq_n_u8(63));
+    const uint8x16_t i1 = vandq_u8(vshrq_n_u8(p, 1), vdupq_n_u8(63));
+    const uint8x16_t i2 = veorq_u8(i0, vshrq_n_u8(p, 7));
+    return { vqtbl4q_s8(t0, i0), vqtbl4q_s8(t1, i1), vqtbl4q_s8(t2, i2) };
+}
+
+// Stage one triplet at a time so the dot products can use the table registers for accumulators.
+static void ggml_s3d8_prompt(const uint8_t * codes, const int8_t lut[3][64], const int8_t * x, int64_t stride, int rows, int32_t sums[][3]) {
+    constexpr int chunk = 2048;
+    const int8x16x4_t t0 = vld1q_s8_x4(lut[0]);
+    const int8x16x4_t t1 = vld1q_s8_x4(lut[1]);
+    const int8x16x4_t t2 = vld1q_s8_x4(lut[2]);
+    for (int64_t start = 0; start < stride; start += chunk) {
+        const int64_t len = std::min<int64_t>(stride - start, chunk);
+        int8x16x3_t weights[chunk/16];
+        for (int64_t k = 0; k < len; k += 16) {
+            weights[k/16] = ggml_s3d8_decode(codes + start + k, t0, t1, t2);
+        }
+        for (int i = 0; i < rows; i += 8) {
+            int32x4_t acc[8][3] = {};
+            for (int64_t k = 0; k < len; k += 16) {
+                const auto & w = weights[k/16];
+                for (int j = 0; j < 8; ++j) {
+                    const int8x16_t a = vld1q_s8(x + (i + j)*stride + start + k);
+                    for (int l = 0; l < 3; ++l) {
+                        acc[j][l] = vdotq_s32(acc[j][l], a, w.val[l]);
+                    }
+                }
+            }
+            for (int j = 0; j < 8; ++j) {
+                for (int l = 0; l < 3; ++l) {
+                    sums[i + j][l] += vaddvq_s32(acc[j][l]);
+                }
+            }
+        }
+    }
+}
+#endif
+
 // Decode each triplet once for a tile of input vectors.
 template<int M>
 static void ggml_s3d8_dot(const uint8_t * codes, const int8_t lut[3][64], const int8_t * x, int64_t stride, int32_t sums[M][3], bool use_ref) {
@@ -5424,18 +5466,12 @@ static void ggml_s3d8_dot(const uint8_t * codes, const int8_t lut[3][64], const 
         const int8x16x4_t t2 = vld1q_s8_x4(lut[2]);
         int32x4_t acc[M][3] = {};
         for (; k < stride; k += 16) {
-            const uint8x16_t p = vld1q_u8(codes + k);
-            const uint8x16_t i0 = vandq_u8(p, vdupq_n_u8(63));
-            const uint8x16_t i1 = vandq_u8(vshrq_n_u8(p, 1), vdupq_n_u8(63));
-            const uint8x16_t i2 = veorq_u8(i0, vshrq_n_u8(p, 7));
-            const int8x16_t w0 = vqtbl4q_s8(t0, i0);
-            const int8x16_t w1 = vqtbl4q_s8(t1, i1);
-            const int8x16_t w2 = vqtbl4q_s8(t2, i2);
+            const int8x16x3_t w = ggml_s3d8_decode(codes + k, t0, t1, t2);
             for (int m = 0; m < M; ++m) {
                 const int8x16_t a = vld1q_s8(x + m*stride + k);
-                acc[m][0] = vdotq_s32(acc[m][0], a, w0);
-                acc[m][1] = vdotq_s32(acc[m][1], a, w1);
-                acc[m][2] = vdotq_s32(acc[m][2], a, w2);
+                for (int l = 0; l < 3; ++l) {
+                    acc[m][l] = vdotq_s32(acc[m][l], a, w.val[l]);
+                }
             }
         }
         for (int m = 0; m < M; ++m) {
@@ -5516,9 +5552,10 @@ void ggml_compute_forward_mul_mat_s3d8(const ggml_compute_params * params, ggml_
         for (int64_t j = 0; j < k; ++j) {
             amax = std::max(amax, fabsf(row[j]));
         }
-        xs[i] = GGML_BF16_TO_FP32(GGML_FP32_TO_BF16(amax/127.0f));
+        const float scale = GGML_BF16_TO_FP32(GGML_FP32_TO_BF16(amax/127.0f));
+        xs[i] = scale;
         for (int64_t j = 0; j < k; ++j) {
-            const float a = xs[i] == 0.0f ? 0.0f : nearbyintf(row[j]/xs[i]);
+            const float a = scale == 0.0f ? 0.0f : nearbyintf(row[j]/scale);
             q[i*stride + j] = (int8_t) std::clamp(a, -127.0f, 127.0f);
         }
         memset(q + i*stride + k, 0, stride - k);
@@ -5538,7 +5575,28 @@ void ggml_compute_forward_mul_mat_s3d8(const ggml_compute_params * params, ggml_
     const int64_t begin = groups*params->ith/params->nth;
     const int64_t end = groups*(params->ith + 1)/params->nth;
     for (int64_t g = begin; g < end; ++g) {
-        for (int64_t i = 0; i < m;) {
+        auto store = [&](int64_t i, int tile, const int32_t sums[][3]) {
+            for (int j = 0; j < tile; ++j) {
+                for (int l = 0; l < 3 && 3*g + l < n; ++l) {
+                    const int64_t r = 3*g + l;
+                    ((float *) dst->data)[(i + j)*n + r] = sums[j][l]*xs[i + j]*GGML_BF16_TO_FP32(scales[r]);
+                }
+            }
+        };
+        int64_t i = 0;
+#if defined(__aarch64__) && defined(__ARM_FEATURE_DOTPROD)
+        if (!params->use_ref) {
+            while (i + 16 <= m) {
+                constexpr int batch = 128;
+                const int tile = std::min<int64_t>(m - i, batch)/8*8;
+                int32_t sums[batch][3] = {};
+                ggml_s3d8_prompt(codes + g*stride, lut, q + i*stride, stride, tile, sums);
+                store(i, tile, sums);
+                i += tile;
+            }
+        }
+#endif
+        for (; i < m;) {
             int32_t sums[4][3] = {};
             const int tile = i + 4 <= m ? 4 : 1;
             if (tile == 4) {
@@ -5546,12 +5604,7 @@ void ggml_compute_forward_mul_mat_s3d8(const ggml_compute_params * params, ggml_
             } else {
                 ggml_s3d8_dot<1>(codes + g*stride, lut, q + i*stride, stride, sums, params->use_ref);
             }
-            for (int j = 0; j < tile; ++j) {
-                for (int l = 0; l < 3 && 3*g + l < n; ++l) {
-                    const int64_t r = 3*g + l;
-                    ((float *) dst->data)[(i + j)*n + r] = sums[j][l]*xs[i + j]*GGML_BF16_TO_FP32(scales[r]);
-                }
-            }
+            store(i, tile, sums);
             i += tile;
         }
     }
