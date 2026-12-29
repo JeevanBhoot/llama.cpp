@@ -2,6 +2,7 @@
 
 #include "ggml.h"
 #include "ggml-cpu.h"
+#include "../ggml/src/ggml-quants.h"
 
 #undef NDEBUG
 #include <assert.h>
@@ -615,6 +616,76 @@ static int test_s3d8(bool verbose) {
     return failed;
 }
 
+static int test_s3d8_imatrix(bool verbose) {
+    constexpr int k = 131, n = 5;
+    const size_t size = ggml_matrix_size(GGML_TYPE_S3D8, k, n);
+    std::vector<uint8_t> direct(size), uniform(size), weighted(size), ref(size);
+    std::vector<float> x(n*k, 0.0f), imatrix(k, 1.0f);
+    generate_data(0.0f, (n - 1)*k, x.data() + k); // leave one row at zero
+
+    auto loss = [&](const std::vector<uint8_t> & q) {
+        double sum = 0;
+        float row[k];
+        for (int r = 0; r < n; ++r) {
+            dequantize_row_s3d8(q.data(), row, n, k, r);
+            for (int j = 0; j < k; ++j) {
+                const double d = x[r*k + j] - row[j];
+                sum += imatrix[j]*d*d;
+            }
+        }
+        return sum;
+    };
+
+    bool failed = ggml_quantize_chunk(GGML_TYPE_S3D8, x.data(), direct.data(), 0, n, k, nullptr) != size;
+    quantize_s3d8(x.data(), ref.data(), n, k);
+    failed |= direct != ref;
+
+    // Check lookup row norms, including zero, constant and one-outlier rows.
+    std::vector<float> tokens = x;
+    std::fill(tokens.begin() + k, tokens.begin() + 2*k, 0.25f);
+    std::fill(tokens.begin() + 2*k, tokens.begin() + 3*k, 0.0f);
+    tokens[3*k - 1] = -1.0f;
+    failed |= ggml_quantize_s3d8_embedding(tokens.data(), ref.data(), n, k) != size;
+    for (int r = 0; r < n; ++r) {
+        float row[k];
+        dequantize_row_s3d8(ref.data(), row, n, k, r);
+        double w2 = 0.0, q2 = 0.0;
+        for (int j = 0; j < k; ++j) {
+            const double w = tokens[r*k + j];
+            w2 += w*w;
+            q2 += (double) row[j]*row[j];
+        }
+        failed |= !(fabs(sqrt(q2) - sqrt(w2)) <= 0.004*sqrt(w2)); // BF16 scale rounding
+    }
+
+    // Two rows can lose different peaks when the codebook sample misses both.
+    constexpr int ns = 3075, ks = 16;
+    std::vector<float> sparse(ns*ks, 0.0f);
+    sparse[1] = 1.0f;
+    sparse[ks + 2] = -1.0f;
+    std::vector<uint8_t> packed(ggml_matrix_size(GGML_TYPE_S3D8, ks, ns));
+    ggml_quantize_s3d8_embedding(sparse.data(), packed.data(), ns, ks);
+    for (int r = 0; r < 2; ++r) {
+        float row[ks];
+        dequantize_row_s3d8(packed.data(), row, ns, ks, r);
+        failed |= row[1 + r]*sparse[r*ks + 1 + r] < 0.99f;
+    }
+
+    // Concentrate importance in the final column, past the last full SIMD vector.
+    quantize_s3d8_imatrix(x.data(), uniform.data(), n, k, imatrix.data());
+    imatrix.back() = 10000.0f;
+    failed |= ggml_quantize_chunk(GGML_TYPE_S3D8, x.data(), weighted.data(), 0, n, k, imatrix.data()) != size;
+    quantize_s3d8_imatrix(x.data(), ref.data(), n, k, imatrix.data());
+    failed |= weighted != ref || !(loss(weighted) < loss(uniform) && loss(weighted) < loss(direct));
+    for (size_t i = 96 + n*sizeof(ggml_bf16_t); i < size; ++i) {
+        failed |= ((weighted[i] ^ direct[i]) & 0xc1) != 0; // three sign bits
+    }
+    if (failed || verbose) {
+        printf("s3d8 imatrix:                       %s (direct=%g uniform=%g weighted=%g)\n", RESULT_STR[failed], loss(direct), loss(uniform), loss(weighted));
+    }
+    return failed;
+}
+
 int main(int argc, char * argv[]) {
     bool verbose = false;
 
@@ -641,6 +712,7 @@ int main(int argc, char * argv[]) {
     num_failed += test_quantize_imatrix_degenerate(verbose);
     num_failed += test_ptq1_0_roundtrip(verbose);
     num_failed += test_s3d8(verbose);
+    num_failed += test_s3d8_imatrix(verbose);
 
     if (num_failed || verbose) {
         printf("%d tests failed\n", num_failed);

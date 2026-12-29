@@ -853,6 +853,7 @@ static size_t llama_tensor_quantize_impl(ggml_type new_type,
     int64_t nrows_per_expert,
     int64_t n_per_row,
     const float * imatrix,
+    bool refit_embedding,
     std::vector<std::thread> & workers,
     const int nthread
 ) {
@@ -869,7 +870,9 @@ static size_t llama_tensor_quantize_impl(ggml_type new_type,
             const int64_t row_global = first_row + row;
             const int64_t this_nrow  = std::min(nrows - row, nrows_per_expert - row_global % nrows_per_expert);
             void * this_data = (char *) new_data + row * row_size;
-            size_t this_size = ggml_quantize_chunk(new_type, f32_data + row * n_per_row, this_data, 0, this_nrow, n_per_row, imatrix_for_row(row_global));
+            const size_t this_size = refit_embedding
+                ? ggml_quantize_s3d8_embedding(f32_data + row * n_per_row, this_data, this_nrow, n_per_row)
+                : ggml_quantize_chunk(new_type, f32_data + row * n_per_row, this_data, 0, this_nrow, n_per_row, imatrix_for_row(row_global));
             if (!ggml_validate_row_data(new_type, this_data, this_size)) { throw std::runtime_error("quantized data validation failed"); }
 
             new_size += this_size;
@@ -3608,22 +3611,6 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
                 __func__, metadata[i].name.c_str(), ggml_type_name(metadata[i].target_type));
         }
 
-        if (metadata[i].target_type == GGML_TYPE_S3D8) {
-            const size_t packed = ggml_matrix_size(GGML_TYPE_S3D8, tensor->ne[0], tensor->ne[1]);
-            if (!ggml_is_matrix(tensor) || packed == SIZE_MAX) {
-                throw std::runtime_error(format("unsupported S3D8 matrix shape for %s", tensor->name));
-            }
-            // Fitting the shared codebook requires the whole matrix.
-            const size_t input = tensor->type == GGML_TYPE_S3D8 ? 0 : ggml_nbytes(tensor);
-            const size_t extra = tensor->type == GGML_TYPE_F32 || tensor->type == GGML_TYPE_S3D8 ? 0 : ggml_nelements(tensor)*sizeof(float);
-            if (!params->dry_run && input + extra + packed > max_buf_size) {
-                throw std::runtime_error(format("S3D8 needs %.1f MiB for %s, increase --max-buffer-size", (input + extra + packed)/1048576.0, tensor->name));
-            }
-        }
-        if (tensor->type == GGML_TYPE_S3D8 && metadata[i].target_type != tensor->type) {
-            throw std::runtime_error("requantizing S3D8 matrices is not supported");
-        }
-
         if (metadata[i].target_type != tensor->type && ggml_needs_scale(metadata[i].target_type)) {
             throw std::runtime_error(format("cannot quantize %s to %s: this type needs a weight scale that llama-quantize does not compute",
                 metadata[i].name.c_str(), ggml_type_name(metadata[i].target_type)));
@@ -3769,6 +3756,26 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
             }
         } else {
             throw std::runtime_error(format("--target-bpw/--target-size require an imatrix but none was provided\n"));
+        }
+    }
+
+    // Budget overrides can change the final storage type.
+    for (size_t i = 0; i < tensors.size(); ++i) {
+        const ggml_tensor * tensor = tensors[i]->tensor;
+        if (metadata[i].target_type == GGML_TYPE_S3D8) {
+            const size_t packed = ggml_matrix_size(GGML_TYPE_S3D8, tensor->ne[0], tensor->ne[1]);
+            if (!ggml_is_matrix(tensor) || packed == SIZE_MAX) {
+                throw std::runtime_error(format("unsupported S3D8 matrix shape for %s", tensor->name));
+            }
+            // Fitting the shared codebook requires the whole matrix.
+            const size_t input = tensor->type == GGML_TYPE_S3D8 ? 0 : ggml_nbytes(tensor);
+            const size_t extra = tensor->type == GGML_TYPE_F32 || tensor->type == GGML_TYPE_S3D8 ? 0 : ggml_nelements(tensor)*sizeof(float);
+            if (!params->dry_run && input + extra + packed > max_buf_size) {
+                throw std::runtime_error(format("S3D8 needs %.1f MiB for %s, increase --max-buffer-size", (input + extra + packed)/1048576.0, tensor->name));
+            }
+        }
+        if (tensor->type == GGML_TYPE_S3D8 && metadata[i].target_type != tensor->type) {
+            throw std::runtime_error("requantizing S3D8 matrices is not supported");
         }
     }
 
@@ -3944,7 +3951,8 @@ static void llama_model_quantize_impl(const std::string & fname_inp, const std::
                     const int64_t nchunk = (nelements_cur + chunk_size - 1)/chunk_size;
                     const int64_t nthread_use = nthread > 1 ? std::max((int64_t)1, std::min((int64_t)nthread, nchunk)) : 1;
 
-                    const size_t size_cur = llama_tensor_quantize_impl(new_type, f32_data, work.data(), chunk_size, ir, nrows_cur, nrows_per_expert, n_per_row, imatrix, workers, nthread_use);
+                    const bool refit_embedding = new_type == GGML_TYPE_S3D8 && qs.has_imatrix && !imatrix && tm.category == TENSOR_CATEGORY_TOKEN_EMBD;
+                    const size_t size_cur = llama_tensor_quantize_impl(new_type, f32_data, work.data(), chunk_size, ir, nrows_cur, nrows_per_expert, n_per_row, imatrix, refit_embedding, workers, nthread_use);
 
                     fout.write((const char *) work.data(), size_cur);
                     new_size += size_cur;

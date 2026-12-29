@@ -121,18 +121,28 @@ Use the quantization checkpoint for GPTQ. A dense BF16 export lacks the saved co
 python3 convert_hf_to_gguf.py ./s3d8-text --outfile model-s3d8.gguf --outtype bf16 --use-temp-file
 ```
 
-For a dense GGUF, `llama-quantize` fits one codebook per matrix using sampled k-means. Each matrix must fit in the quantization buffer. Direct quantization can severely degrade quality. Check perplexity before deployment. The second example keeps sensitive projections at higher precision for a Llama model with tied embeddings.
+For a dense GGUF, use a calibration sample from the same domain as the intended prompts. Keep the evaluation text separate. Each matrix must fit in the quantization buffer. Increase `--max-buffer-size` if needed.
 
 ```bash
-./build/bin/llama-quantize model-bf16.gguf model-s3d8.gguf S3D8
-./build/bin/llama-quantize --token-embedding-type q5_k --tensor-type 'attn_.*=q5_k' --tensor-type 'ffn_down=q5_k' model-bf16.gguf model-mixed.gguf S3D8
+./build/bin/llama-imatrix -m model-f16.gguf -f calibration.txt -o imatrix.gguf -c 512 --chunks 16 -ngl 0
+./build/bin/llama-quantize --imatrix imatrix.gguf model-bf16.gguf model-s3d8.gguf S3D8
+```
+
+Use the same model and tensor layout for both commands. The importance matrix supplies the mean squared input per column. After sampled k-means, the quantizer alternates fitting integer centroids, BF16 row scales and triplet indices to minimize weighted reconstruction error. All three lanes share the same input, so column importance affects the fitted centroids and scales. The weights keep the same packed layout and require no calibration data at inference.
+
+In a calibrated conversion, input embeddings without importance data use a separate fit for token lookup. It reserves three centroids for outliers and adjusts each token's scale to preserve its vector norm. Other matrices without importance data, including the output projection by default, use direct quantization.
+
+Without `--imatrix`, S3D8 uses the original direct fit throughout. This can severely degrade quality. Check perplexity before deployment. You can also keep selected tensors at higher precision.
+
+```bash
+./build/bin/llama-quantize --imatrix imatrix.gguf --token-embedding-type q5_k --tensor-type 'attn_.*=q5_k' --tensor-type 'ffn_down=q5_k' model-bf16.gguf model-mixed.gguf S3D8
 ```
 
 To test the native CPU kernels on Apple silicon, run these commands from the repository root. This build uses NEON dot products on Arm CPUs with dot product support.
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON -DGGML_METAL=OFF -DGGML_BLAS=OFF -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_SERVER=OFF
-cmake --build build -j --target llama-quantize llama-simple llama-bench test-quantize-fns test-backend-ops test-gguf
+cmake --build build -j --target llama-quantize llama-imatrix llama-perplexity llama-simple llama-bench test-quantize-fns test-backend-ops test-gguf
 ./build/bin/test-quantize-fns -v
 ./build/bin/test-backend-ops test -b CPU -p s3d8
 ./build/bin/test-gguf

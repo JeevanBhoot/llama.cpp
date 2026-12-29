@@ -8416,6 +8416,9 @@ size_t ggml_quantize_chunk(
 
     if (type == GGML_TYPE_S3D8) {
         GGML_ASSERT(start == 0);
+        if (imatrix) {
+            return quantize_s3d8_imatrix(src, dst, nrows, n_per_row, imatrix);
+        }
         return quantize_s3d8(src, dst, nrows, n_per_row);
     }
 

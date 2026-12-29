@@ -2855,6 +2855,13 @@ extern "C" {
     // some quantization type cannot be used without an importance matrix
     GGML_API bool ggml_quantize_requires_imatrix(enum ggml_type type);
 
+    // Fit S3D8 token embeddings with outlier centroids and preserve the row norms.
+    GGML_API size_t ggml_quantize_s3d8_embedding(
+               const float * src,
+                      void * dst,
+                   int64_t   nrows,
+                   int64_t   n_per_row);
+
     // calls ggml_quantize_init internally (i.e. can allocate memory)
     // S3D8 requires the whole matrix in one call with start = 0 and ggml_matrix_size() bytes of storage.
     GGML_API size_t ggml_quantize_chunk(

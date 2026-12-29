@@ -2531,7 +2531,7 @@ static inline uint8_t s3d8_vector(const float * x, const ggml_bf16_t * scales, i
     return (signs & 1) | ((signs & 2) << 5) | (((signs ^ (signs >> 2)) & 1) << 7);
 }
 
-size_t quantize_s3d8(const float * x, void * dst, int64_t nrows, int64_t ncols) {
+static size_t quantize_s3d8_impl(const float * x, void * dst, int64_t nrows, int64_t ncols, bool embedding) {
     const size_t size = ggml_matrix_size(GGML_TYPE_S3D8, ncols, nrows);
     GGML_ASSERT(size > 0 && size != SIZE_MAX);
     int8_t * magnitudes = (int8_t *) dst;
@@ -2540,11 +2540,21 @@ size_t quantize_s3d8(const float * x, void * dst, int64_t nrows, int64_t ncols) 
     const int64_t stride = GGML_PAD(ncols, 16);
 
     for (int64_t r = 0; r < nrows; ++r) {
-        float amax = 0.0f;
-        for (int64_t c = 0; c < ncols; ++c) {
-            amax = MAX(amax, fabsf(x[r*ncols + c]));
+        if (embedding) {
+            // At 12 units per RMS, a magnitude of 127 covers outliers up to 10.6 RMS.
+            double sum = 0.0;
+            for (int64_t c = 0; c < ncols; ++c) {
+                const double w = (double) x[r*ncols + c];
+                sum += w*w;
+            }
+            scales[r] = GGML_FP32_TO_BF16((float) (sqrt(sum/ncols)/12.0));
+        } else {
+            float amax = 0.0f;
+            for (int64_t c = 0; c < ncols; ++c) {
+                amax = MAX(amax, fabsf(x[r*ncols + c]));
+            }
+            scales[r] = GGML_FP32_TO_BF16(amax/127.0f);
         }
-        scales[r] = GGML_FP32_TO_BF16(amax/127.0f);
     }
 
     // Fit a single codebook with k-means++ and Lloyd iterations on a bounded sample.
@@ -2560,9 +2570,17 @@ size_t quantize_s3d8(const float * x, void * dst, int64_t nrows, int64_t ncols) 
         sample[i][3] = FLT_MAX;
     }
 
+    // Reserve one centroid per lane for outliers. The other two magnitudes
+    // approximate a typical absolute component (0.8 RMS).
     float table[32][3];
+    const int fitted = embedding ? 29 : 32;
+    for (int t = fitted; t < 32; ++t) {
+        for (int l = 0; l < 3; ++l) {
+            table[t][l] = t - fitted == l ? 127.0f : 10.0f;
+        }
+    }
     int next = 0;
-    for (int t = 0; t < 32; ++t) {
+    for (int t = 0; t < fitted; ++t) {
         memcpy(table[t], sample[next], sizeof(table[t]));
         double total = 0;
         for (int i = 0; i < ns; ++i) {
@@ -2586,7 +2604,7 @@ size_t quantize_s3d8(const float * x, void * dst, int64_t nrows, int64_t ncols) 
                 sums[t][l] += sample[i][l];
             }
         }
-        for (int t = 0; t < 32; ++t) {
+        for (int t = 0; t < fitted; ++t) {
             if (counts[t] > 0) {
                 for (int l = 0; l < 3; ++l) {
                     table[t][l] = sums[t][l]/counts[t];
@@ -2606,6 +2624,166 @@ size_t quantize_s3d8(const float * x, void * dst, int64_t nrows, int64_t ncols) 
             float v[3];
             const uint8_t signs = s3d8_vector(x, scales, nrows, ncols, r, c, v);
             codes[(r/3)*stride + c] = signs | (s3d8_nearest(v, table) << 1);
+        }
+    }
+    if (embedding) {
+        // Restore token norms after rounding the shared centroids.
+        for (int64_t r = 0; r < nrows; r += 3) {
+            const int rows = (int) MIN(nrows - r, 3);
+            uint8_t * p = codes + (r/3)*stride;
+            double sum_w2[3] = {0}, sum_q2[3] = {0};
+            for (int64_t c = 0; c < ncols; ++c) {
+                const float * q = table[(p[c] >> 1) & 31];
+                for (int l = 0; l < rows; ++l) {
+                    const double w = (double) x[(r + l)*ncols + c];
+                    sum_w2[l] += w*w;
+                    sum_q2[l] += (double) (q[l]*q[l]);
+                }
+            }
+            // Recover each sparse row that lost all its nonzero coordinates.
+            // Changing one index also changes the norms of the other lanes.
+            bool collapsed[3] = { false };
+            for (int l = 0; l < rows; ++l) {
+                collapsed[l] = sum_q2[l] == 0.0 && sum_w2[l] > 0.0;
+            }
+            for (int l = 0; l < rows; ++l) {
+                if (collapsed[l]) {
+                    const float * xrow = x + (r + l)*ncols;
+                    int64_t peak = 0;
+                    for (int64_t c = 1; c < ncols; ++c) {
+                        if (fabsf(xrow[c]) > fabsf(xrow[peak])) {
+                            peak = c;
+                        }
+                    }
+                    const float * old = table[(p[peak] >> 1) & 31];
+                    const float * q = table[fitted + l];
+                    p[peak] = (p[peak] & 0xc1) | ((fitted + l) << 1);
+                    for (int j = 0; j < rows; ++j) {
+                        sum_q2[j] += (double) (q[j]*q[j] - old[j]*old[j]);
+                    }
+                }
+            }
+            for (int l = 0; l < rows; ++l) {
+                if (sum_q2[l] > 0.0) {
+                    scales[r + l] = GGML_FP32_TO_BF16((float) sqrt(sum_w2[l]/sum_q2[l]));
+                }
+            }
+        }
+    }
+    return size;
+}
+
+size_t quantize_s3d8(const float * x, void * dst, int64_t nrows, int64_t ncols) {
+    return quantize_s3d8_impl(x, dst, nrows, ncols, false);
+}
+
+size_t ggml_quantize_s3d8_embedding(const float * x, void * dst, int64_t nrows, int64_t ncols) {
+    return quantize_s3d8_impl(x, dst, nrows, ncols, true);
+}
+
+// All three lanes share one input channel, so its importance cancels in the nearest-centroid search.
+static void s3d8_reassign(const float * x, int rows, int64_t ncols, const int8_t * table, const ggml_bf16_t * scales, uint8_t * codes) {
+    float centers[32][3] = {0};
+    for (int l = 0; l < rows; ++l) {
+        const float scale = GGML_BF16_TO_FP32(scales[l]);
+        for (int t = 0; t < 32; ++t) {
+            centers[t][l] = scale*table[3*t + l];
+        }
+    }
+
+    // Search independent columns together so the compiler can vectorize the distance calculation.
+    enum { tile = 8 };
+    for (int64_t c = 0; c < ncols; c += tile) {
+        const int count = (int) MIN(ncols - c, tile);
+        float v[3][tile] = {0};
+        for (int l = 0; l < rows; ++l) {
+            for (int j = 0; j < count; ++j) {
+                v[l][j] = fabsf(x[l*ncols + c + j]);
+            }
+        }
+        float error[tile];
+        int best[tile] = {0};
+        for (int j = 0; j < tile; ++j) {
+            error[j] = FLT_MAX;
+        }
+        for (int t = 0; t < 32; ++t) {
+            for (int j = 0; j < tile; ++j) {
+                const float a = v[0][j] - centers[t][0];
+                const float b = v[1][j] - centers[t][1];
+                const float d = v[2][j] - centers[t][2];
+#ifdef FP_FAST_FMAF
+                const float dist = fmaf(d, d, fmaf(b, b, a*a));
+#else
+                const float dist = a*a + b*b + d*d;
+#endif
+                if (dist < error[j]) {
+                    error[j] = dist;
+                    best[j] = t;
+                }
+            }
+        }
+        for (int j = 0; j < count; ++j) {
+            codes[c + j] = (codes[c + j] & 0xc1) | (best[j] << 1);
+        }
+    }
+}
+
+size_t quantize_s3d8_imatrix(const float * x, void * dst, int64_t nrows, int64_t ncols, const float * imatrix) {
+    const size_t size = quantize_s3d8(x, dst, nrows, ncols);
+    int8_t * table = (int8_t *) dst;
+    ggml_bf16_t * scales = (ggml_bf16_t *) (table + 96);
+    uint8_t * codes = (uint8_t *) (scales + nrows);
+    const int64_t stride = GGML_PAD(ncols, 16);
+
+    // Alternate weighted least squares for the integer centroids and BF16 scales.
+    for (int iter = 0; iter < 4; ++iter) {
+        double num[96] = {0};
+        double den[96] = {0};
+        for (int64_t r = 0; r < nrows; r += 3) {
+            const int rows = (int) MIN(nrows - r, 3);
+            uint8_t * p = codes + (r/3)*stride;
+            if (iter > 0) {
+                s3d8_reassign(x + r*ncols, rows, ncols, table, scales + r, p);
+            }
+            double s[3];
+            for (int l = 0; l < rows; ++l) {
+                s[l] = (double) GGML_BF16_TO_FP32(scales[r + l]);
+            }
+            for (int64_t c = 0; c < ncols; ++c) {
+                const int idx = 3*((p[c] >> 1) & 31);
+                const double h = (double) MAX(0.0f, imatrix[c]);
+                for (int l = 0; l < rows; ++l) {
+                    const double w = h*s[l];
+                    num[idx + l] += w*(double) fabsf(x[(r + l)*ncols + c]);
+                    den[idx + l] += w*s[l];
+                }
+            }
+        }
+        for (int i = 0; i < 96; ++i) {
+            if (den[i] > 0) {
+                table[i] = (int8_t) MIN(127.0, nearbyint(num[i]/den[i]));
+            }
+        }
+
+        for (int64_t r = 0; r < nrows; r += 3) {
+            const int rows = (int) MIN(nrows - r, 3);
+            const uint8_t * p = codes + (r/3)*stride;
+            double sum_wq[3] = {0};
+            double sum_q2[3] = {0};
+            for (int64_t c = 0; c < ncols; ++c) {
+                const int idx = 3*((p[c] >> 1) & 31);
+                const double h = (double) MAX(0.0f, imatrix[c]);
+                for (int l = 0; l < rows; ++l) {
+                    const double q = table[idx + l];
+                    sum_wq[l] += h*q*(double) fabsf(x[(r + l)*ncols + c]);
+                    sum_q2[l] += h*q*q;
+                }
+            }
+            for (int l = 0; l < rows; ++l) {
+                if (sum_q2[l] > 0) {
+                    scales[r + l] = GGML_FP32_TO_BF16((float) (sum_wq[l]/sum_q2[l]));
+                }
+            }
         }
     }
     return size;

@@ -15,6 +15,7 @@ extern "C" {
 
 // Quantization
 GGML_API size_t quantize_s3d8(const float * x, void * dst, int64_t nrows, int64_t ncols);
+GGML_API size_t quantize_s3d8_imatrix(const float * x, void * dst, int64_t nrows, int64_t ncols, const float * imatrix);
 GGML_API void dequantize_row_s3d8(const void * src, float * dst, int64_t nrows, int64_t ncols, int64_t row);
 GGML_API void quantize_row_q1_0_ref(const float * GGML_RESTRICT x, block_q1_0 * GGML_RESTRICT y, int64_t k);
 GGML_API void quantize_row_q2_0_ref(const float * GGML_RESTRICT x, block_q2_0 * GGML_RESTRICT y, int64_t k);
