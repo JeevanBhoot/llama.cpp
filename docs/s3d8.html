@@ -1,0 +1,602 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>S3D8 in llama.cpp | Fitting three weights to one byte</title>
+<style>
+:root{--ink:#192841;--muted:#53657d;--rule:#d5dfe7;--teal:#007566;--wash:#e8f5f1;--purple:#6538b6;--blue:#1b57b3;--orange:#a7440a}
+*{box-sizing:border-box}
+body{margin:0;background:#eff2f4;color:var(--ink);font:16px/1.48 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums}
+main,nav{max-width:930px;margin:auto}
+nav{display:flex;align-items:center;gap:23px;padding:16px 3px;overflow:auto;white-space:nowrap;font-size:14px}
+nav a{font-weight:560;color:var(--muted);text-decoration:none}
+nav a:first-child{font-weight:740;color:var(--teal);margin-right:auto}
+article{background:white;margin:0 0 24px;padding:44px 70px 50px;box-shadow:0 2px 8px #1525420c;scroll-margin-top:10px}
+header{display:flex;align-items:center;justify-content:space-between;gap:6px;border-top:2px solid var(--ink);padding-top:9px;margin:0 0 24px;color:var(--teal);font-size:.745em;font-weight:710;letter-spacing:.105em;text-transform:uppercase}
+header span:last-child{color:var(--muted);font-weight:520}
+h1,h2,h3,.lead,.num{font-family:Georgia,"Times New Roman",serif;font-weight:400;letter-spacing:-.027em}
+h1{margin:.24em 0 .18em;font-size:3.7em;line-height:1.04}
+h2{margin:0 0 .4em;line-height:1.11;font-size:2.44em}
+h3{font-size:1.48em;line-height:1.2;margin:1.12em 0 .4em}
+h4{margin:0 0 .2em;font-size:1em}
+p{margin:.56em 0}
+strong,b{font-weight:675}
+.lead{font-size:1.36em;line-height:1.34;margin:.42em 0 .86em;letter-spacing:-.013em}
+a{color:#17577c;text-underline-offset:.16em;text-decoration-thickness:1px}
+a:hover{color:var(--teal);text-decoration:underline}
+ul,ol{padding:0 0 0 1.22em;margin:.52em 0}
+li{padding-left:.24em;margin:.37em 0}
+li::marker{color:var(--teal);font-weight:bold}
+code,pre,.code,.bits{font-family:"SFMono-Regular",Menlo,Consolas,monospace;font-size:.91em}
+code{overflow-wrap:anywhere}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f1f5f8;padding:1em 1.2em;line-height:1.48;font-size:.78em}
+aside{margin:1.05em 0;padding:.85em 1.1em;border-left:3px solid var(--teal);background:#f1f8f6}
+aside p:first-child{margin-top:0}aside p:last-child{margin-bottom:0}
+.note,figcaption,.fine{color:var(--muted);font-size:.855em;line-height:1.45}
+small,.small{font-size:.93em}
+figure{margin:1.2em 0}
+figcaption{margin:.66em 0 0}
+.caption{display:flex;align-items:baseline;justify-content:space-between;gap:.8em;flex-wrap:wrap;margin-bottom:.68em}
+.label{font-weight:675;font-size:.76em;letter-spacing:.07em;text-transform:uppercase;color:var(--teal)}
+.rule{border-top:1px solid var(--rule);margin-top:1.2em;padding-top:.8em}
+.teal{color:var(--teal)}.purple{color:var(--purple)}.orange{color:var(--orange)}
+.two,.flow,.spot{display:grid;grid-template-columns:1fr 1fr;gap:2em;align-items:start}
+.two>*{min-width:0}
+svg{display:block;width:100%;height:auto;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;overflow:visible}
+.wrap{overflow:auto;margin:.75em 0 .6em}
+table{width:100%;font-size:.89em;border-collapse:collapse;line-height:1.25;white-space:nowrap;text-align:right}
+th,td{padding:.48em .55em;border-bottom:1px solid #e1e7ee}
+thead th{color:var(--muted);font-weight:625;border-top:1.5px solid var(--ink);border-bottom:1px solid #96a4b8;font-size:.95em}
+tbody th{font-weight:510}
+th:first-child{text-align:left}
+tr:last-child>*{border-bottom:1px solid #96a4b8}
+tr.tuned{background:var(--wash)}tr.tuned th{font-weight:700;color:#005549}
+tr.qat th{color:var(--purple)}tr.gptq th{color:var(--orange)}tr.iq2s th{color:var(--blue)}
+.dot{display:inline-block;width:.68em;height:.68em;border-radius:50%;margin-right:.51em}
+.sd{color:var(--muted);font-size:.9em}
+.controls tr>:nth-child(2){text-align:left}
+.compact{font-size:.852em}
+.compact td,.compact th{padding:.31em .51em}
+.compact tr:nth-child(2)>*,.compact tr:nth-child(7)>*,.compact tr:nth-last-child(3)>*{border-bottom:1px solid #8e9bad}
+.compact td:nth-child(4){color:var(--teal)}
+.compact td:nth-child(3),.compact td:nth-child(4),.compact thead :is(:nth-child(3),:nth-child(4)){text-align:center}
+.bits{display:grid;grid-template-columns:1.3fr 1fr 4.4fr 1fr;gap:4px;text-align:center}
+.bits div{padding:.6em .1em .5em;background:#e9eef5;color:#364764;font-weight:580}
+.bits div:nth-child(3){background:#eee8fb;color:var(--purple)}
+.bits strong{display:block;font-size:1.55em;line-height:1.2;letter-spacing:.025em}
+.bits small{font-size:.82em;white-space:nowrap}
+.bits div:nth-child(3) strong{letter-spacing:.44em;text-indent:.44em}
+.decode{display:flex;gap:.75em;align-items:center;justify-content:space-around;text-align:center;margin-top:1em;line-height:1.4}
+.decode code{display:block;font-weight:620;font-size:1.04em}
+.arrow{color:#76869b;font-size:1.24em}
+.diagram{border-block:1px solid var(--rule);padding:1.15em 0 .95em}
+.legend{color:var(--muted);font-size:.86em}
+.legend span+span{margin-left:1.3em}
+.flow{grid-template-columns:1fr 1fr 1fr;gap:1.55em;margin:.86em 0}
+.flow>div{position:relative;border-top:2px solid var(--teal);padding:.56em 0;font-size:.92em}
+.flow>div:not(:last-child)::after{content:"›";position:absolute;top:16%;right:-.74em;font-size:1.7em;color:#8290a4}
+.flow small{display:block;color:var(--muted)}
+.flow b{display:block;margin-bottom:.13em}
+.math{font-family:Georgia,"Times New Roman",serif;font-size:1.17em;line-height:1.5}
+sub,sup{line-height:0}
+.equations{background:#f4f6fa;margin-top:.82em;padding:.75em 1em;font-size:.92em}
+.equations p{margin:.26em 0}
+.demo{background:#f3f7f8;padding:1em 1.16em;margin:1em 0}
+.demo .rail{position:relative;margin:2.5em 1.15em .92em;border-top:2px solid #a9b9ca;display:flex;justify-content:space-between;color:var(--muted);font-size:.89em}
+.rail>span{margin-top:.38em;width:1em;text-align:center;position:relative;transform:translateX(-50%)}
+.rail>span::before{content:"";position:absolute;background:#61738d;border-radius:50%;width:9px;height:9px;top:calc(-.38em - 5px);left:50%;transform:translateX(-50%)}
+.rail output{position:absolute;top:-2.12em;transform:translateX(-50%);font-weight:700;color:var(--teal)}
+.rail output::after{content:"";position:absolute;bottom:-.97em;left:50%;transform:translateX(-50%);width:13px;height:13px;border-radius:50%;background:var(--teal);box-shadow:0 0 0 3px white}
+.demo label{display:flex;align-items:center;gap:.85em;flex-wrap:wrap}
+input{accent-color:var(--teal);flex:1;min-width:80px}
+.num{display:block;color:var(--teal);font-size:2.9em;line-height:1.07;margin-bottom:.1em}
+.spot{grid-template-columns:1.9fr 1fr;gap:1.65em;align-items:center}
+.sources{margin-top:1.35em;border-top:1px solid var(--rule);padding-top:.7em}
+.sources a{white-space:nowrap}
+.slots{display:grid;grid-template-columns:repeat(3,1fr);gap:.6em;margin:.8em 0 .8em 1.45em}
+.slots code{text-align:center;padding:.55em 0;background:#f1f5f8;white-space:nowrap}
+.slots b{color:var(--purple);background:#e8ddff;padding:.16em .35em;border-radius:3px}
+details{font-size:.9em;margin-top:1em;border-top:1px solid var(--rule);padding:.7em 0}
+summary{color:var(--teal);cursor:pointer;font-weight:620}
+summary:hover{text-decoration:underline}
+.scrollhint{display:none}
+sub{font-size:.76em}
+.rail span:nth-child(2){transform:translateX(-50%);position:absolute;left:50%}
+.rail>span:last-of-type{transform:translateX(50%)}
+.phonechart{display:none}
+@media screen and (max-width:950px){
+  article{padding:5vw 6vw}
+  nav{padding:14px 5vw}
+  body{font-size:15px}
+}
+@media screen and (max-width:700px){
+  nav{gap:16px;font-size:13px}
+  article{padding:25px 5vw 28px;margin-bottom:10px}
+  h1{font-size:2.37em}h2{font-size:2em}h3{font-size:1.35em}
+  header{margin-bottom:20px;font-size:.66em}
+  header span:last-child{text-align:right}
+  .lead{font-size:1.23em}
+  .two,.flow,.spot{grid-template-columns:1fr;gap:.75em}
+  .two svg{max-width:390px;margin:auto}
+  .flow>div:not(:last-child)::after{display:none}
+  .decode{display:grid;grid-template-columns:1fr;gap:0}
+  .decode .arrow{transform:rotate(90deg)}
+  .bits{font-size:.83em}
+  .bits div:nth-child(3) strong{letter-spacing:.2em;text-indent:.2em}
+  .bits div{padding-inline:.2em}
+  .wrap{font-size:.98em}
+  .slots{font-size:clamp(10px,2.78vw,13px);margin-left:0;gap:.2em}
+  .slots b{padding:.15em}
+  .scrollhint{display:block;font-size:.83em;color:var(--muted)}
+  .ablation,.ablation th{white-space:normal}
+  .ablation td{white-space:nowrap}
+  .wide{margin-inline:-1vw}
+  .wrap th:first-child{position:sticky;max-width:42vw;white-space:normal;left:0;background:white;border-right:1px solid #cdd7e1}
+  .wrap .tuned th:first-child{background:var(--wash)}
+  .wide{overflow-x:auto;padding-block:5px}
+  .wide svg{min-width:0}
+  .wide .desktopchart{display:none}
+  .wide .phonechart{display:block}
+  .num{font-size:2em}
+  .caption{gap:.35em}
+}
+@page{size:A4;margin:15mm 16mm 14mm}
+@media print{
+  *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  body{background:white;font-size:10pt;line-height:1.36}
+  nav,.screen{display:none!important}
+  article{margin:0;padding:0;box-shadow:none}
+  article+article{break-before:page}
+  header{margin-bottom:1.45em}
+  .wide,.wrap{overflow:visible}
+  .compact{font-size:.88em}
+  .compact td,.compact th{padding:.23em .45em}
+  .note,figcaption,.fine{line-height:1.37}
+  .spot svg{max-height:268px}
+  figure{margin:1em 0}
+  .wide svg{max-height:238px}
+  .main{font-size:.88em}
+  h1,h2,h3{break-after:avoid}
+  figure,aside,tr,pre,.demo,.flow{break-inside:avoid}
+  a{color:inherit}
+}
+</style>
+</head>
+<body>
+<nav aria-label="Contents">
+<a href="#format">S3D8</a><a href="#runtime">CPU kernels</a><a href="#results">Results</a><a href="#presets">Baselines</a><a href="#imatrix">Imatrix</a><a href="#embeddings">Embeddings</a><a href="#checks">Evidence</a>
+</nav>
+<main>
+<article id="format">
+<header><span>01 &nbsp; / &nbsp; Format and integration</span><span>Apple M4 Pro &nbsp; · &nbsp; Dec 2026</span></header>
+<h1>S3D8 in llama.cpp</h1>
+<p class="lead">How sample text helps fit three weights into one byte</p>
+<p><a href="https://arxiv.org/html/2608.21134v2">Llama-Mobile</a> uses S3D8 to run a vision-language model on a phone. We ported its packed weights and integer arithmetic to llama.cpp. We tested the <strong>8.03B-parameter text decoder</strong> from Llama 3.2 11B Vision Instruct, without the vision encoder or cross-attention layers.</p>
+<aside><strong>What we added.</strong> <a href="#imatrix">S3D8 imatrix</a> is our PTQ method for the existing S3D8 format. We calibrate the linear layers on sample text. We fit token embeddings separately using only their weights. The decoder uses <b>2.672 bits per weight</b> excluding input embeddings and <b>2.498 GiB</b> including them. The INT8 kernels stay the same.</aside>
+<h3>How one byte becomes three weights</h3>
+<p>Take one input column and three adjacent output rows. Five bits select a <strong>centroid</strong>, a triple of magnitudes from a table called the codebook. The remaining three bits encode the signs. Each row has its own BF16 scale. The code alone costs 8/3 ≈ 2.67 bits per weight.</p>
+<figure class="diagram">
+<div class="caption"><span class="label">First code byte &nbsp; · &nbsp; 0xF6</span><span class="note"><code>blk.0.attn_q.weight</code> &nbsp;·&nbsp; rows 0–2, column 0</span></div>
+<div class="bits" aria-label="Binary 11110110, most significant bit first">
+<div><strong>1</strong><small>S₂ ⊕ S₀</small></div><div><strong>1</strong><small>S₁</small></div><div><strong>11011</strong><small>codebook index 27</small></div><div><strong>0</strong><small>S₀</small></div>
+</div>
+<div class="decode">
+<div><span class="note">Entry 27</span><code class="purple">(13, 16, 21)</code></div><span class="arrow">→</span>
+<div><span class="note">Signed INT8</span><code>(13, −16, −21)</code></div><span class="arrow">→</span>
+<div><span class="note">After applying row scales</span><code class="teal">(0.00491, −0.02087, −0.01402)</code></div>
+</div>
+<figcaption>From the final imatrix model. A sign of 1 means negative. XOR (⊕) records whether signs 0 and 2 differ. Here S₀ is 0, so S₂ is 1. For row 0, 13 × 0.00037766 ≈ 0.00491.</figcaption>
+</figure>
+<h3>What the port had to preserve</h3>
+<ul>
+<li><strong>Storage.</strong> <code>GGML_TYPE_S3D8</code> stores one 96-byte codebook (32 × 3 INT8) per matrix. Because triplets span rows, GGUF reads and writes the matrix as a unit. With <i>N</i> rows and <i>K</i> columns it takes <code>96 + 2N + ceil(N/3) × round_up(K,16)</code> bytes.</li>
+<li><strong>Channel order.</strong> We import packed Safetensors and version 3 SQT files directly. Split-half rotary position encoding (RoPE) preserves the original query and key order. A row permutation could split triplets.</li>
+<li><strong>Arithmetic.</strong> A token lookup decodes just one row. For a matrix multiply, divide each nonzero input vector by its scale, <code>BF16(max|x| / 127)</code>. Round and clip to [−127, 127]. Multiply INT8 values, sum in INT32, then apply the input and row scales.</li>
+</ul>
+<p class="note">The supplied QAT decoder matched all 226 codebooks, scale arrays and code streams in Graphcore’s packed Safetensors release. A separate SQT export agreed on scales, codebooks and signs, but 0.410% of indices differed. We could not establish why.</p>
+<p class="note rule">Format references &nbsp;·&nbsp; <a href="https://arxiv.org/html/2608.21134v2#S3.SS4">Llama-Mobile, §3.4</a> &nbsp;·&nbsp; <a href="https://graphcore-research.github.io/2026-08-24-llama-mobile/">Graphcore’s guide to the Arm implementation</a></p>
+</article>
+<article id="runtime">
+<header><span>02 &nbsp; / &nbsp; CPU kernels</span><span>Same weights &nbsp; · &nbsp; 8 threads</span></header>
+<h2>The same weights in two engines</h2>
+<p class="lead">With the same QAT model, llama.cpp was 1.53× as fast as llama-mobile-vlm on prompts and 1.99× as fast during generation.</p>
+<figure>
+<div class="caption"><span class="label">Tokens per second &nbsp; · &nbsp; higher is better</span><div class="legend"><span><i class="dot" style="background:#91a1b7"></i>llama-mobile-vlm</span><span><i class="dot" style="background:#007566"></i>llama.cpp</span></div></div>
+<div class="two"><svg viewBox="0 0 320 149" role="img" aria-label="pp128 in tokens per second, mobile and llama.cpp on identical weights" xmlns="http://www.w3.org/2000/svg">
+<text x="0.0" y="17.0" fill="#192841" font-size="16" font-weight="650" text-anchor="start">Prefill  ·  pp128</text>
+<text x="0.0" y="51.0" fill="#192841" font-size="14" font-weight="650" text-anchor="start">QAT</text>
+<text x="0.0" y="70.0" fill="#007566" font-size="14" font-weight="650" text-anchor="start">1.53×</text>
+<rect x="60" y="35" width="128.45" height="16" rx="1.5" fill="#91a1b7"/>
+<text x="194.4" y="48.0" fill="#192841" font-size="14" font-weight="450" text-anchor="start">119.63</text>
+<rect x="60" y="58" width="196.27" height="16" rx="1.5" fill="#007566"/>
+<text x="262.3" y="71.0" fill="#192841" font-size="14" font-weight="650" text-anchor="start">182.81</text>
+<text x="0.0" y="114.0" fill="#192841" font-size="14" font-weight="650" text-anchor="start">GPTQ*</text>
+<text x="0.0" y="133.0" fill="#007566" font-size="14" font-weight="650" text-anchor="start">1.57×</text>
+<rect x="60" y="98" width="126.70" height="16" rx="1.5" fill="#91a1b7"/>
+<text x="192.7" y="111.0" fill="#192841" font-size="14" font-weight="450" text-anchor="start">118.01</text>
+<rect x="60" y="121" width="198.42" height="16" rx="1.5" fill="#007566"/>
+<text x="264.4" y="134.0" fill="#192841" font-size="14" font-weight="650" text-anchor="start">184.81</text>
+</svg><svg viewBox="0 0 320 149" role="img" aria-label="tg64 in tokens per second, mobile and llama.cpp on identical weights" xmlns="http://www.w3.org/2000/svg">
+<text x="0.0" y="17.0" fill="#192841" font-size="16" font-weight="650" text-anchor="start">Decode  ·  tg64</text>
+<text x="0.0" y="51.0" fill="#192841" font-size="14" font-weight="650" text-anchor="start">QAT</text>
+<text x="0.0" y="70.0" fill="#007566" font-size="14" font-weight="650" text-anchor="start">1.99×</text>
+<rect x="60" y="35" width="94.95" height="16" rx="1.5" fill="#91a1b7"/>
+<text x="161.0" y="48.0" fill="#192841" font-size="14" font-weight="450" text-anchor="start">18.62</text>
+<rect x="60" y="58" width="189.04" height="16" rx="1.5" fill="#007566"/>
+<text x="255.0" y="71.0" fill="#192841" font-size="14" font-weight="650" text-anchor="start">37.07</text>
+<text x="0.0" y="114.0" fill="#192841" font-size="14" font-weight="650" text-anchor="start">GPTQ*</text>
+<text x="0.0" y="133.0" fill="#007566" font-size="14" font-weight="650" text-anchor="start">1.88×</text>
+<rect x="60" y="98" width="94.91" height="16" rx="1.5" fill="#91a1b7"/>
+<text x="160.9" y="111.0" fill="#192841" font-size="14" font-weight="450" text-anchor="start">18.61</text>
+<rect x="60" y="121" width="178.30" height="16" rx="1.5" fill="#007566"/>
+<text x="244.3" y="134.0" fill="#192841" font-size="14" font-weight="650" text-anchor="start">34.96</text>
+</svg></div>
+<figcaption>Both engines saw the same token IDs. Prefill processed 128 tokens together. Decode started with an empty cache and took 64 fixed tokens one at a time. Both chose the highest-scoring token. Ten runs per setting, excluding loading, tokenisation and warmup. *GPTQ keeps BF16 input embeddings.</figcaption>
+</figure>
+<p>For prompts over 16 tokens, the mobile engine temporarily unpacks an entire weight matrix. Our kernel unpacks small groups. The timings also reflect differences in threading, attention and precision.</p>
+<h3>Where the speedup came from</h3>
+<ul>
+<li><strong>Decode.</strong> Arm NEON’s <code>TBL</code> instruction looks up signed bytes in three 64-byte tables built from the 96-byte codebook. <code>SDOT</code> multiplies signed bytes and sums the products. Both appeared in CPU profiles. Reusing activations across more triplets and reordering instructions gave no consistent 8B gain.</li>
+<li><strong>Prefill.</strong> Each worker unpacks up to 2,048 codes into 6 KiB of temporary INT8 weights. Up to 128 tokens reuse them. The inner loop holds 8 tokens × 3 outputs in 24 vector registers. Neither engine keeps expanded weights between calls.</li>
+</ul>
+<span class="scrollhint">Scroll the table sideways for decode results.</span>
+<div class="wrap" tabindex="0" role="region" aria-label="Paired throughput controls, tokens per second"><table class="controls">
+<thead><tr><th scope="col">Weights</th><th scope="col">Change</th><th scope="col">pp before</th><th scope="col">pp after</th><th scope="col">tg before</th><th scope="col">tg after</th></tr></thead>
+<tbody>
+<tr class=""><th scope="row">S3D8 QAT</th><td>Optimised kernel</td><td>108.27</td><td>178.67</td><td>36.08</td><td>34.81</td></tr>
+<tr class=""><th scope="row">Q4_0</th><td>Repacking on</td><td>58.65</td><td>155.34</td><td>31.87</td><td>42.51</td></tr>
+<tr class=""><th scope="row">Q4_K_M</th><td>Repacking on</td><td>60.11</td><td>109.60</td><td>35.81</td><td>40.77</td></tr>
+</tbody></table></div>
+<p class="note">Separate <code>llama-bench</code> controls in tokens/s, ten runs per setting. The S3D8 baseline already used native NEON. Repacking rearranges weights at load time to use a different CPU kernel.</p>
+<p><strong>The kernel raised QAT prefill by 65%</strong> with identical weights. Decode stayed within run-to-run variation. Fewer bits can reduce memory traffic, but kernel choice matters. Repacked Q4_0 decoded faster than S3D8.</p>
+<h3>Numerical checks</h3>
+<p>In 50 isolated projections, all 11,288,576 INT8 activations and 1,946 scales matched. All 12,864,000 outputs matched after BF16 rounding. Between projections, mobile uses BF16 and llama.cpp keeps FP32. Over the full decoder the engines agreed on 57/64 next tokens for QAT and 56/64 for GPTQ.</p>
+<p class="note rule">This fork has no native S3D8 Metal kernel. GPU support would need packed matrix multiplication and embedding lookup. We measured CPU performance only.</p>
+<details class="screen"><summary>Thread counts, 1B comparisons and generation checks</summary>
+<p>In an earlier run on mains power, eight threads gave the best 8B throughput of the five counts tested. The M4 Pro had eight performance and four efficiency cores. We did not pin threads. The other counts used three repetitions. We excluded the run during the switch from battery power.</p>
+<div class="wrap"><table><thead><tr><th>QAT 8B, tokens/s</th><th>4 threads</th><th>6</th><th>8</th><th>10</th><th>12</th></tr></thead><tbody>
+<tr><th>pp128</th><td>102.75</td><td>148.32</td><td>179.38</td><td>105.74</td><td>96.34</td></tr>
+<tr><th>tg64</th><td>21.70</td><td>31.38</td><td>36.45</td><td>21.23</td><td>18.06</td></tr></tbody></table></div>
+<p>On the supplied 1B models, we compared speed only. S3D8 used ten repetitions, the other formats five. All used eight threads with repacking off.</p>
+<div class="wrap"><table><thead><tr><th>1B, tokens/s</th><th>S3D8</th><th>Q2_K</th><th>Q3_K_S</th></tr></thead><tbody>
+<tr><th>pp128</th><td>1,109.71</td><td>303.89</td><td>220.63</td></tr>
+<tr><th>tg64</th><td>206.10</td><td>193.95</td><td>149.36</td></tr></tbody></table></div>
+<p>We kept the BF16-rounded activation scale in a local float so Clang could vectorise division and rounding. Native and optimised builds agreed byte for byte on 13,418,496 projection outputs. Both QAT and GPTQ answered “Paris” with the instruction template. Neither did with the plain completion prompt.</p>
+<p>The four-context PPL stayed at 9.4763 for QAT and 14.0716 for GPTQ before and after optimisation. The supplied Linux references were 9.5223 and 14.0547. We could not isolate the cause of those differences.</p>
+</details>
+</article>
+
+<article id="results">
+<header><span>03 &nbsp; / &nbsp; Main comparison</span><span>WikiText-2 &nbsp; · &nbsp; 143,820 predictions</span></header>
+<h2>Quality and speed at 2.7 bits</h2>
+<p class="lead">IQ2_S led on accuracy. S3D8 QAT trailed by 0.52 percentage points and decoded 1.91× as fast.</p>
+<figure>
+<div class="wide"><div class="desktopchart"><svg viewBox="0 0 695 266" role="img" aria-label="Full WikiText-2 top-1 accuracy against average CPU decoding speed. IQ2_S leads on accuracy. S3D8 QAT is close and decodes faster." xmlns="http://www.w3.org/2000/svg">
+<text x="0.0" y="14.0" fill="#192841" font-size="14" font-weight="650" text-anchor="start">Top-1 accuracy (%)</text>
+<text x="681.0" y="14.0" fill="#617085" font-size="13" font-weight="450" text-anchor="end">Higher and further right is better</text>
+<path d="M49.0 196.6L681.0 196.6" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="36.0" y="201.6" fill="#58697f" font-size="14" font-weight="450" text-anchor="end">42</text>
+<path d="M49.0 159.8L681.0 159.8" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="36.0" y="164.8" fill="#58697f" font-size="14" font-weight="450" text-anchor="end">44</text>
+<path d="M49.0 123.0L681.0 123.0" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="36.0" y="128.0" fill="#58697f" font-size="14" font-weight="450" text-anchor="end">46</text>
+<path d="M49.0 86.2L681.0 86.2" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="36.0" y="91.2" fill="#58697f" font-size="14" font-weight="450" text-anchor="end">48</text>
+<path d="M49.0 49.4L681.0 49.4" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="36.0" y="54.4" fill="#58697f" font-size="14" font-weight="450" text-anchor="end">50</text>
+<path d="M101.2 25.0L101.2 215.0" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="101.2" y="235.0" fill="#58697f" font-size="14" font-weight="450" text-anchor="middle">20</text>
+<path d="M231.7 25.0L231.7 215.0" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="231.7" y="235.0" fill="#58697f" font-size="14" font-weight="450" text-anchor="middle">25</text>
+<path d="M362.2 25.0L362.2 215.0" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="362.2" y="235.0" fill="#58697f" font-size="14" font-weight="450" text-anchor="middle">30</text>
+<path d="M492.7 25.0L492.7 215.0" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="492.7" y="235.0" fill="#58697f" font-size="14" font-weight="450" text-anchor="middle">35</text>
+<path d="M623.2 25.0L623.2 215.0" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="623.2" y="235.0" fill="#58697f" font-size="14" font-weight="450" text-anchor="middle">40</text>
+<text x="362.0" y="258.0" fill="#192841" font-size="14" font-weight="650" text-anchor="middle">Decode (tokens/s)</text>
+<path d="M126.0 41.0L109.5 45.3" fill="none" stroke="#1b57b3" stroke-width="1.25" />
+<circle cx="109.5" cy="45.3" r="6.6" stroke="white" stroke-width="1.5" fill="#1b57b3"/>
+<text x="133.0" y="46.0" fill="#1b57b3" font-size="15" font-weight="650" text-anchor="start">IQ2_S</text>
+<path d="M557.0 35.0L589.6 54.9" fill="none" stroke="#7041c5" stroke-width="1.25" />
+<circle cx="589.6" cy="54.9" r="6.6" stroke="white" stroke-width="1.5" fill="#7041c5"/>
+<text x="550.0" y="40.0" fill="#7041c5" font-size="15" font-weight="650" text-anchor="end">S3D8 QAT</text>
+<path d="M550.0 98.0L604.6 123.6" fill="none" stroke="#bd500c" stroke-width="1.25" />
+<path d="M604.6 116.9l6.7 6.7 -6.7 6.7 -6.7 -6.7Z" fill="#bd500c" stroke="white" stroke-width="1.5"/>
+<text x="543.0" y="103.0" fill="#bd500c" font-size="15" font-weight="650" text-anchor="end">S3D8 GPTQ*</text>
+<path d="M551.0 154.0L598.0 132.9" fill="none" stroke="#007566" stroke-width="1.25" />
+<path d="M598.0 126.2l6.7 6.7 -6.7 6.7 -6.7 -6.7Z" fill="#007566" stroke="white" stroke-width="1.5"/>
+<text x="544.0" y="159.0" fill="#007566" font-size="15" font-weight="650" text-anchor="end">S3D8 imatrix</text>
+<path d="M530.0 193.0L561.2 196.0" fill="none" stroke="#627289" stroke-width="1.25" />
+<circle cx="561.2" cy="196.0" r="6.6" stroke="white" stroke-width="1.5" fill="#627289"/>
+<text x="523.0" y="198.0" fill="#627289" font-size="15" font-weight="650" text-anchor="end">S3D8 imatrix, initial</text>
+</svg></div><div class="phonechart"><svg viewBox="0 0 350 246" role="img" aria-label="Accuracy versus mean decoding speed. Values in table below." xmlns="http://www.w3.org/2000/svg">
+<text x="0.0" y="13.0" fill="#192841" font-size="13" font-weight="650" text-anchor="start">Top-1 accuracy (%)</text>
+<path d="M31.0 184.0L344.0 184.0" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="23.0" y="188.0" fill="#58697f" font-size="12" font-weight="450" text-anchor="end">42</text>
+<path d="M31.0 150.0L344.0 150.0" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="23.0" y="154.0" fill="#58697f" font-size="12" font-weight="450" text-anchor="end">44</text>
+<path d="M31.0 116.0L344.0 116.0" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="23.0" y="120.0" fill="#58697f" font-size="12" font-weight="450" text-anchor="end">46</text>
+<path d="M31.0 82.0L344.0 82.0" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="23.0" y="86.0" fill="#58697f" font-size="12" font-weight="450" text-anchor="end">48</text>
+<path d="M31.0 48.0L344.0 48.0" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="23.0" y="52.0" fill="#58697f" font-size="12" font-weight="450" text-anchor="end">50</text>
+<path d="M57.8 26.0L57.8 201.0" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="57.8" y="217.0" fill="#58697f" font-size="12" font-weight="450" text-anchor="middle">20</text>
+<path d="M124.8 26.0L124.8 201.0" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="124.8" y="217.0" fill="#58697f" font-size="12" font-weight="450" text-anchor="middle">25</text>
+<path d="M191.8 26.0L191.8 201.0" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="191.8" y="217.0" fill="#58697f" font-size="12" font-weight="450" text-anchor="middle">30</text>
+<path d="M258.8 26.0L258.8 201.0" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="258.8" y="217.0" fill="#58697f" font-size="12" font-weight="450" text-anchor="middle">35</text>
+<path d="M325.8 26.0L325.8 201.0" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="325.8" y="217.0" fill="#58697f" font-size="12" font-weight="450" text-anchor="middle">40</text>
+<text x="188.0" y="240.0" fill="#192841" font-size="13" font-weight="650" text-anchor="middle">Decode (tokens/s)</text>
+<path d="M72.0 42.0L62.1 44.2" fill="none" stroke="#1b57b3" stroke-width="1.1" />
+<circle cx="62.1" cy="44.2" r="4.6" stroke="white" stroke-width="1" fill="#1b57b3"/>
+<text x="77.0" y="46.0" fill="#1b57b3" font-size="12" font-weight="650" text-anchor="start">IQ2_S</text>
+<path d="M275.0 36.0L308.5 53.1" fill="none" stroke="#7041c5" stroke-width="1.1" />
+<circle cx="308.5" cy="53.1" r="4.6" stroke="white" stroke-width="1" fill="#7041c5"/>
+<text x="270.0" y="40.0" fill="#7041c5" font-size="12" font-weight="650" text-anchor="end">S3D8 QAT</text>
+<path d="M272.0 97.0L316.3 116.6" fill="none" stroke="#bd500c" stroke-width="1.1" />
+<circle cx="316.3" cy="116.6" r="4.6" stroke="white" stroke-width="1" fill="#bd500c"/>
+<text x="267.0" y="101.0" fill="#bd500c" font-size="12" font-weight="650" text-anchor="end">S3D8 GPTQ*</text>
+<path d="M272.0 144.0L312.9 125.2" fill="none" stroke="#007566" stroke-width="1.1" />
+<circle cx="312.9" cy="125.2" r="4.6" stroke="white" stroke-width="1" fill="#007566"/>
+<text x="267.0" y="148.0" fill="#007566" font-size="12" font-weight="650" text-anchor="end">S3D8 imatrix</text>
+<path d="M276.0 186.0L294.0 183.4" fill="none" stroke="#627289" stroke-width="1.1" />
+<circle cx="294.0" cy="183.4" r="4.6" stroke="white" stroke-width="1" fill="#627289"/>
+<text x="271.0" y="190.0" fill="#627289" font-size="12" font-weight="650" text-anchor="end">S3D8 imatrix, initial</text>
+</svg></div></div>
+<figcaption>The two S3D8 imatrix models differ only in their input embeddings. All four S3D8 models use the same inference code. Small speed differences between them varied across runs.</figcaption>
+</figure>
+<span class="scrollhint">Scroll the table sideways for accuracy and speed.</span>
+<div class="wrap" tabindex="0" role="region" aria-label="Full test quality and throughput in tokens per second"><table class="main">
+<thead><tr><th scope="col">Model</th><th scope="col">Bits/wt</th><th scope="col">GiB</th><th scope="col">PPL ↓</th><th scope="col">Top-1 ↑</th><th scope="col">pp128 ↑</th><th scope="col">tg64 ↑</th></tr></thead>
+<tbody>
+<tr class="iq2s"><th scope="row"><span class="dot" style="background:#1b57b3"></span>IQ2_S</th><td>2.691</td><td>2.562</td><td>10.4589</td><td>50.22%</td><td>23.34 <span class="sd">± 0.21</span></td><td>20.32 <span class="sd">± 0.16</span></td></tr>
+<tr class="qat"><th scope="row"><span class="dot" style="background:#7041c5"></span>S3D8 QAT</th><td>2.672</td><td>2.498</td><td>10.7465</td><td>49.70%</td><td>176.40 <span class="sd">± 18.13</span></td><td>38.71 <span class="sd">± 1.32</span></td></tr>
+<tr class="tuned"><th scope="row"><span class="dot" style="background:#007566"></span>S3D8 imatrix</th><td>2.672</td><td>2.498</td><td>14.0018</td><td>45.46%</td><td>186.09 <span class="sd">± 2.43</span></td><td>39.03 <span class="sd">± 0.79</span></td></tr>
+<tr class="gptq"><th scope="row"><span class="dot" style="background:#bd500c"></span>S3D8 GPTQ*</th><td>2.672</td><td>3.313</td><td>14.4214</td><td>45.97%</td><td>188.80 <span class="sd">± 1.71</span></td><td>39.29 <span class="sd">± 0.88</span></td></tr>
+<tr class="ptq"><th scope="row"><span class="dot" style="background:#627289"></span>S3D8 imatrix, initial</th><td>2.672</td><td>2.498</td><td>18.6971</td><td>42.03%</td><td>179.99 <span class="sd">± 18.40</span></td><td>37.63 <span class="sd">± 3.44</span></td></tr>
+</tbody></table></div>
+<p class="note"><b>Bits/wt</b> excludes input embeddings from both the byte count and the parameter count. It includes scales, codebooks, padding, norms and the output layer. <b>GiB</b> counts all tensor bytes, including embeddings, without GGUF metadata. Speeds are tokens/s, mean ± sample standard deviation.</p>
+<ul>
+<li><strong>Next-token accuracy (top-1)</strong> counts how often the model’s first choice matched the next token in the text. S3D8 imatrix got 65,380 right. GPTQ got 66,110 right.</li>
+<li><strong>Perplexity (PPL)</strong> rewards probability on the correct token, even if another token ranks first. It equals the exponential of the mean negative log probability. Lower is better. S3D8 imatrix had 0.42 lower PPL than GPTQ but trailed by 0.51 points on top-1.</li>
+<li><strong>S3D8 imatrix</strong> processed prompts 7.97× as fast as IQ2_S and decoded 1.92× as fast. IQ2_S got 6,852 more predictions right. These scores measure text prediction on one corpus.</li>
+</ul>
+<aside><b>*Why GPTQ once appeared to use 3.54 bits.</b> The supplied checkpoint’s input embeddings match the original BF16 table byte for byte. This adds 875,304,352 bytes. Counting the table gives 3.544 bits per weight. Excluding it gives 2.672. The paper’s plotting notebook used the QAT size for GPTQ. We could not verify which GPTQ checkpoint the paper used.</aside>
+<p class="note">Apple M4 Pro, 24 GiB, native Release, eight CPU threads, mains power. Metal, BLAS, Accelerate, KleidiAI, SME and repacking off. Each model ran five times in each of two opposite model orders. pp128 and tg64 use the same prompt and generation lengths as §2, in a separate benchmark.</p>
+</article>
+
+<article id="presets">
+<header><span>04 &nbsp; / &nbsp; Wider comparison</span><span>Four contexts &nbsp; · &nbsp; 1,020 predictions</span></header>
+<h2>Comparing llama.cpp presets</h2>
+<p>The Q2_K preset spent extra bits on selected matrices. It scored 52.84% at 3.197 bits per weight. Using Q2_K for every matrix saved 0.571 bits per weight but cut accuracy to 17.84%.</p>
+<ul class="small">
+<li><b>K quants</b> group weights into blocks of 256. Smaller groups within each block share local scales. A preset may give sensitive layers more bits.</li>
+<li><b>IQ2 and IQ3</b> use indices into tables of short weight patterns, with signs and scales. IQ4 uses unevenly spaced scalar values. Here the IQ2_S preset mixed 156 IQ2_XS matrices, 37 IQ3_S, 32 Q4_K and a Q5_K output layer.</li>
+<li><b>Imatrix</b> tells the quantizer which input channels were most active on sample text. With the same bit budget, it reduced Q2_K perplexity from 8.7050 to 8.1895.</li>
+</ul>
+<span class="scrollhint">Scroll the table sideways for quality and speed.</span>
+<div class="wrap" tabindex="0" role="region" aria-label="Short screen with 1,020 target tokens"><table class="compact">
+<thead><tr><th scope="col">Model</th><th scope="col">Bits/wt</th><th scope="col">Input</th><th scope="col">Imatrix</th><th scope="col">PPL ↓</th><th scope="col">Top-1 ↑</th><th scope="col">pp128</th><th scope="col">tg64</th></tr></thead>
+<tbody>
+<tr class=""><th scope="row">BF16</th><td>16.001</td><td>BF16</td><td></td><td>6.2124</td><td>57.45%</td><td>2.08</td><td>1.90</td></tr>
+<tr class=""><th scope="row">F16</th><td>16.001</td><td>F16</td><td></td><td>6.2125</td><td>57.55%</td><td>23.40</td><td>12.75</td></tr>
+<tr class="qat"><th scope="row">S3D8 QAT</th><td>2.672</td><td>S3D8</td><td></td><td>9.4763</td><td>52.45%</td><td>180.20</td><td>35.68</td></tr>
+<tr class="gptq"><th scope="row">S3D8 GPTQ*</th><td>2.672</td><td>BF16</td><td></td><td>14.0716</td><td>45.20%</td><td>180.95</td><td>36.30</td></tr>
+<tr class=""><th scope="row">S3D8 direct</th><td>2.672</td><td>S3D8</td><td></td><td>167,737.52</td><td>0.29%</td><td>181.78</td><td>37.32</td></tr>
+<tr class=""><th scope="row">S3D8 imatrix, initial</th><td>2.672</td><td>S3D8</td><td>yes</td><td>13.2737</td><td>46.37%</td><td>–</td><td>–</td></tr>
+<tr class="tuned"><th scope="row">S3D8 imatrix, final</th><td>2.672</td><td>S3D8</td><td>yes</td><td>11.4368</td><td>48.04%</td><td>–</td><td>–</td></tr>
+<tr class=""><th scope="row">Q2_0</th><td>2.553</td><td>Q4_K</td><td></td><td>7,010,887.78</td><td>0.00%</td><td>35.52</td><td>28.66</td></tr>
+<tr class=""><th scope="row">IQ2_XS</th><td>2.586</td><td>Q2_K</td><td>yes</td><td>9.7709</td><td>49.61%</td><td>25.40</td><td>21.92</td></tr>
+<tr class=""><th scope="row">Q2_K pure</th><td>2.626</td><td>Q2_K</td><td></td><td>371.39</td><td>17.84%</td><td>44.97</td><td>34.32</td></tr>
+<tr class="iq2s"><th scope="row">IQ2_S</th><td>2.691</td><td>IQ3_S</td><td>yes</td><td>8.8970</td><td>51.47%</td><td>23.25</td><td>20.49</td></tr>
+<tr class=""><th scope="row">IQ2_M</th><td>2.894</td><td>IQ3_S</td><td>yes</td><td>8.3334</td><td>54.22%</td><td>20.39</td><td>17.65</td></tr>
+<tr class=""><th scope="row">Q2_K_S</th><td>2.994</td><td>Q2_K</td><td>yes</td><td>9.0131</td><td>52.16%</td><td>44.66</td><td>34.88</td></tr>
+<tr class=""><th scope="row">Q2_K</th><td>3.197</td><td>Q2_K</td><td></td><td>8.7050</td><td>52.84%</td><td>41.31</td><td>32.82</td></tr>
+<tr class=""><th scope="row">Q2_K + imatrix</th><td>3.197</td><td>Q2_K</td><td>yes</td><td>8.1895</td><td>53.33%</td><td>40.42</td><td>31.19</td></tr>
+<tr class=""><th scope="row">IQ3_XXS</th><td>3.242</td><td>IQ3_S</td><td>yes</td><td>7.0698</td><td>55.98%</td><td>16.96</td><td>15.10</td></tr>
+<tr class=""><th scope="row">Q3_K pure</th><td>3.439</td><td>Q3_K</td><td></td><td>8.0753</td><td>53.53%</td><td>33.12</td><td>27.18</td></tr>
+<tr class=""><th scope="row">IQ3_XS</th><td>3.502</td><td>IQ3_S</td><td>yes</td><td>7.0433</td><td>55.29%</td><td>16.07</td><td>14.13</td></tr>
+<tr class=""><th scope="row">Q3_K_S</th><td>3.657</td><td>Q3_K</td><td></td><td>7.7422</td><td>54.31%</td><td>32.83</td><td>25.70</td></tr>
+<tr class=""><th scope="row">IQ4_XS</th><td>4.474</td><td>IQ4_XS</td><td></td><td>6.6009</td><td>56.47%</td><td>46.26</td><td>34.08</td></tr>
+<tr class=""><th scope="row">Q4_0</th><td>4.645</td><td>Q4_0</td><td></td><td>6.5882</td><td>57.65%</td><td>58.13</td><td>33.29</td></tr>
+<tr class=""><th scope="row">Q4_K_S</th><td>4.679</td><td>Q4_K</td><td></td><td>6.6105</td><td>56.86%</td><td>64.05</td><td>38.42</td></tr>
+<tr class=""><th scope="row">IQ4_NL</th><td>4.695</td><td>IQ4_NL</td><td></td><td>6.6098</td><td>57.06%</td><td>41.11</td><td>31.83</td></tr>
+<tr class=""><th scope="row">Q4_K_M</th><td>4.922</td><td>Q4_K</td><td></td><td>6.4520</td><td>57.25%</td><td>59.89</td><td>35.58</td></tr>
+<tr class=""><th scope="row">Q4_1</th><td>5.110</td><td>Q4_1</td><td></td><td>6.5972</td><td>56.67%</td><td>53.32</td><td>31.28</td></tr>
+<tr class=""><th scope="row">GPTQ + Q4_K input</th><td>2.672</td><td>Q4_K</td><td></td><td>14.0795</td><td>45.49%</td><td>184.18</td><td>38.74</td></tr>
+<tr class=""><th scope="row">GPTQ + direct S3D8 input</th><td>2.672</td><td>S3D8</td><td></td><td>967.07</td><td>12.45%</td><td>189.21</td><td>38.25</td></tr>
+</tbody></table></div>
+<p class="note"><b>Short screen only.</b> Compare these rows on the first four contexts only. K and IQ are PTQ here. “Direct” uses no calibration. “Input” is the embedding type. “Imatrix” marks use of llama.cpp’s calibration file. Dashes indicate no timing in this round.</p>
+<p class="note">Throughput in tokens/s, repacking off. Quantized models had ten runs, floating-point models five. Both 16-bit runs saw memory pressure. This build also used slow FP64 accumulation for BF16. QAT decoded 2.80× as fast as F16, with 5.10 percentage points lower top-1.</p>
+</article>
+<article id="imatrix">
+<header><span>05 &nbsp; / &nbsp; New PTQ method</span><span>224 linear layers &nbsp; · &nbsp; 8,192 calibration tokens</span></header>
+<h2>How imatrix changes the fit</h2>
+<p class="lead">If an input is three times as large, the same weight error contributes nine times as much squared error.</p>
+<p>Each input column gets one number in the <b>importance matrix</b> (imatrix). It is the mean squared activation, <span class="math"><i>h</i><sub>j</sub> = mean(<i>x</i><sub>j</sub>²)</span>. If a weight is off by 0.1, multiplying by an input of 1 gives a squared error of 0.01. With an input of 3 it rises to 0.09.</p>
+<div class="flow" role="group" aria-label="From calibration to inference">
+<div><b>1 &nbsp; Measure inputs</b>16 × 512 training tokens<small>Run the F16 decoder. Save one importance value per input column.</small></div>
+<div><b>2 &nbsp; Fit offline</b>BF16 weights + imatrix<small>Update each matrix’s 32 centroids, row scales and indices.</small></div>
+<div><b>3 &nbsp; Run inference</b>Packed S3D8 GGUF<small>The CPU reads codes, scales and the codebook. It needs no calibration file.</small></div>
+</div>
+<div class="demo">
+<h4>How one centroid value moves</h4>
+<p class="small">Two weights in different columns share a centroid coordinate. Their magnitudes are 2 and 8. Both scales are 1. Equal importance puts the centre at 5. As the second column gets more weight, the centre moves towards 8.</p>
+<div class="rail" aria-hidden="true"><span>2</span><span>5</span><span>8</span><output id="mean" style="left:90%">7.4</output></div>
+<label class="screen small" for="ratio">Second column’s importance <input type="range" id="ratio" min="1" max="9" value="9" step="1" aria-label="Second column importance relative to the first"><b id="importance">9×</b></label>
+<p id="demoresult" aria-live="polite" class="small"><span id="working">(2 + 9 × 8) / (1 + 9) = 7.4</span>. We store <b class="teal" id="stored">7</b><span id="tie"></span>.</p>
+</div>
+<h3>What the quantizer minimises</h3>
+<p>At row <i>r</i>, column <i>j</i>, write <i>w</i> for the weight magnitude, <i>s</i> for its row scale and <i>c</i> for the selected centroid component. Its reconstructed magnitude is <i>s</i> × <i>c</i>. Keep the sign and minimise the weighted squared error.</p>
+<div class="equations">
+<p class="math">Error = ∑<sub>r,j</sub> <i>h</i><sub>j</sub> (<i>w</i> − <i>s c</i>)²</p>
+<p><b>Centroid component</b> &nbsp; Σ(<i>h s w</i>) / Σ(<i>h s</i>²) over its assigned weights. Round to an integer in [0, 127].</p>
+<p><b>Row scale</b> &nbsp; Σ(<i>h c w</i>) / Σ(<i>h c</i>²) across columns of that row. Round to BF16. Keep the previous value for either update if its denominator is zero.</p>
+</div>
+<ol class="small">
+<li><strong>Start with the direct fit.</strong> Set each scale to the row’s largest magnitude divided by 127. Divide each nonzero row’s magnitudes by that scale. Group up to 16,384 of these triplets into 32 clusters with k-means. Assign every triplet to the nearest centroid.</li>
+<li><strong>Refit the centroids, then the scales</strong> using the two weighted averages above.</li>
+<li><strong>Reassign and refit three times.</strong> Compare all 32 candidates in the original weight units. A row with a larger scale now counts more for the same normalised error. All three weights share one column, so a positive <i>h</i><sub>j</sub> multiplies every candidate’s error equally. It cancels in this step. Importance changes the choice through the centroids and scales fitted earlier.</li>
+</ol>
+<p class="small">For this model, all 224 attention and feed-forward matrices had calibration data. The output projection had none, so the quantizer kept its direct fit. We fit the input embeddings separately.</p>
+<p class="note rule">This formula estimates the average squared change in the layer’s output. It ignores correlations between input channels. <a href="https://arxiv.org/abs/2210.17323">GPTQ</a> uses those correlations to compensate for an error in columns it has yet to quantize. Our fit only needs the per-column averages.</p>
+</article>
+
+<article id="embeddings">
+<header><span>06 &nbsp; / &nbsp; Separating the effects</span><span>Four contexts &nbsp; · &nbsp; 1,020 predictions</span></header>
+<h2>Which part of the fit mattered?</h2>
+<p class="lead">With the indices fixed, fitting just the scales gave 45.52 PPL. Fitting just the centroids gave 16.76. Updating both and letting triplets switch centroids brought PPL down to 10.84.</p>
+<p>We changed only the 224 attention and feed-forward matrices. Each run kept the same Q4_K input embeddings and direct S3D8 output projection. The first five rows keep indices fixed.</p>
+<div class="wrap" tabindex="0" role="region" aria-label="Fixed Q4_K input, fixed output projection, four chunks"><table class="ablation">
+<thead><tr><th scope="col">Decoder block fit</th><th scope="col">PPL ↓</th><th scope="col">Correct ↑</th></tr></thead>
+<tbody>
+<tr class=""><th scope="row">Direct fit</th><td>422,169.19</td><td>0 / 1,020</td></tr>
+<tr class=""><th scope="row">Refit centroids and scales, equal importance</th><td>29,108.19</td><td>10 / 1,020</td></tr>
+<tr class=""><th scope="row">Weighted scales only</th><td>45.52</td><td>329 / 1,020</td></tr>
+<tr class=""><th scope="row">Weighted centroids only</th><td>16.76</td><td>437 / 1,020</td></tr>
+<tr class=""><th scope="row">Weighted centroids and scales</th><td>15.83</td><td>451 / 1,020</td></tr>
+<tr class=""><th scope="row">Both, then reassign and refit once</th><td>10.96</td><td>493 / 1,020</td></tr>
+<tr class="tuned"><th scope="row">Both, then reassign and refit three times</th><td>10.84</td><td>487 / 1,020</td></tr>
+</tbody></table></div>
+<p class="small">Input channel 2427 in <code>blk.1.ffn_down.weight</code> accounted for 98.57% of that layer’s summed squared inputs. Refitting just the matrix’s 4,096 scales (8 KiB) cut PPL from 422,169 to 87.33. Refitting scales everywhere else left it at 27,941. That test isolates the effect of the matrix as a whole.</p>
+<h3>Why embeddings broke the direct fit</h3>
+<p>A token ID selects a row from the embedding table, so there are no input activations to measure here. In the supplied GPTQ model, replacing the BF16 input table with a direct S3D8 fit raised PPL from 14.07 to 967.07. Restoring just the beginning-of-sequence (BOS) row brought it back to 21.25.</p>
+<p><strong>One coordinate accounted for 27.1% of the BOS row’s squared length.</strong> For the initial imatrix model, we refitted embedding scales and indices with equal importance and a fixed codebook. The resulting BOS vector kept only 70.2% of its original length.</p>
+<h3>How we kept large coordinates in range</h3>
+<ol>
+<li><b>Scale each token row by its typical magnitude.</b> Start with the root mean square (RMS) of its weights divided by 12. The largest magnitude, 127, covers about 10.6 times the RMS.</li>
+<li><b>Fit 29 centroids and reserve three.</b> Give each row a way to represent a large value beside two typical values.</li>
+</ol>
+<div class="slots" aria-label="Three fixed magnitude triples"><code>(<b>127</b>, 10, 10)</code><code>(10, <b>127</b>, 10)</code><code>(10, 10, <b>127</b>)</code></div>
+<ol start="3">
+<li><b>Restore each row’s length.</b> Match each normalised triplet to its nearest centroid once. Set the BF16 scale to the original row length divided by the decoded integer row length. If a nonzero row collapsed to zero, first recover its largest coordinate.</li>
+</ol>
+<p class="note rule">We chose 12 and 10 in trials on the embedding weights. A magnitude of 10 represents about 0.8 RMS. All tokens use the same rule. The final BOS length ratio was 1.000. Cosine similarity, which measures agreement in direction, rose from 0.701 to 0.848.</p>
+<details class="screen"><summary>Follow the same S3D8 model from direct conversion to the final fit</summary>
+<p>This comparison uses S3D8 for every matrix, including both the input table and the output projection. We calibrated the decoder blocks once and held them fixed for the last four rows.</p>
+<div class="wrap"><table><thead><tr><th>Change</th><th>PPL ↓</th><th>Correct ↑</th></tr></thead>
+<tbody>
+<tr><th>Direct fit throughout</th><td>167,737.52</td><td>3 / 1,020</td></tr>
+<tr><th>Calibrate blocks only</th><td>126.15</td><td>244 / 1,020</td></tr>
+<tr><th>Also refit embedding scales</th><td>15.11</td><td>454 / 1,020</td></tr>
+<tr><th>Refit scales and indices (initial)</th><td>13.27</td><td>473 / 1,020</td></tr>
+<tr class="tuned"><th>Reserve three centroids and match lengths (final)</th><td>11.44</td><td>490 / 1,020</td></tr>
+</tbody></table></div>
+<p>Could GPTQ quantize the input table? A lookup is equivalent to multiplying by a vector with a single 1 at the token ID. Two token IDs never occur in the same vector, so there are no correlations for standard GPTQ to exploit across IDs. A separate fit can still compress those rows. Our embedding fit uses neither token frequencies nor a special case for BOS.</p>
+</details>
+</article>
+
+<article id="checks">
+<header><span>07 &nbsp; / &nbsp; Full test and verification</span><span>564 paired contexts</span></header>
+<h2>Changing one tensor cut PPL by 25.1%</h2>
+<p class="lead">Refitting only the input embeddings lowered perplexity from 18.6971 to 14.0018. The model got 4,929 more next tokens right, a gain of 3.43 percentage points.</p>
+<figure>
+<div class="spot">
+<svg viewBox="0 0 451 305" role="img" aria-label="Each point represents one 512-token context. On logarithmic axes, 555 points fall below the line of equal perplexity and nine above." xmlns="http://www.w3.org/2000/svg">
+<text x="0.0" y="15.0" fill="#192841" font-size="15" font-weight="650" text-anchor="start">Final PPL</text>
+<path d="M40.0 239.1L424.1 239.1" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="33.0" y="243.1" fill="#576980" font-size="13" font-weight="450" text-anchor="end">2</text>
+<path d="M40.0 191.8L424.1 191.8" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="33.0" y="195.8" fill="#576980" font-size="13" font-weight="450" text-anchor="end">5</text>
+<path d="M40.0 156.0L424.1 156.0" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="33.0" y="160.0" fill="#576980" font-size="13" font-weight="450" text-anchor="end">10</text>
+<path d="M40.0 120.1L424.1 120.1" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="33.0" y="124.1" fill="#576980" font-size="13" font-weight="450" text-anchor="end">20</text>
+<path d="M40.0 72.8L424.1 72.8" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="33.0" y="76.8" fill="#576980" font-size="13" font-weight="450" text-anchor="end">50</text>
+<path d="M40.0 37.0L424.1 37.0" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="33.0" y="41.0" fill="#576980" font-size="13" font-weight="450" text-anchor="end">100</text>
+<path d="M57.0 37.0L57.0 254.0" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="57.0" y="274.0" fill="#576980" font-size="13" font-weight="450" text-anchor="middle">2</text>
+<path d="M111.1 37.0L111.1 254.0" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="111.1" y="274.0" fill="#576980" font-size="13" font-weight="450" text-anchor="middle">5</text>
+<path d="M152.1 37.0L152.1 254.0" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="152.1" y="274.0" fill="#576980" font-size="13" font-weight="450" text-anchor="middle">10</text>
+<path d="M193.0 37.0L193.0 254.0" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="193.0" y="274.0" fill="#576980" font-size="13" font-weight="450" text-anchor="middle">20</text>
+<path d="M247.1 37.0L247.1 254.0" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="247.1" y="274.0" fill="#576980" font-size="13" font-weight="450" text-anchor="middle">50</text>
+<path d="M288.1 37.0L288.1 254.0" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="288.1" y="274.0" fill="#576980" font-size="13" font-weight="450" text-anchor="middle">100</text>
+<path d="M329.0 37.0L329.0 254.0" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="329.0" y="274.0" fill="#576980" font-size="13" font-weight="450" text-anchor="middle">200</text>
+<path d="M383.1 37.0L383.1 254.0" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="383.1" y="274.0" fill="#576980" font-size="13" font-weight="450" text-anchor="middle">500</text>
+<path d="M424.1 37.0L424.1 254.0" fill="none" stroke="#dbe2ea" stroke-width="1" />
+<text x="424.1" y="274.0" fill="#576980" font-size="13" font-weight="450" text-anchor="middle">1,000</text>
+<path d="M40.0 254.0L288.1 37.0" fill="none" stroke="#67788d" stroke-width="1.25" stroke-dasharray="5 4"/>
+<text x="180.0" y="27.0" fill="#67788d" font-size="13" font-weight="450" text-anchor="start">Equal PPL</text>
+<path d="M145.5 166.3h.01M163.1 150.0h.01M205.0 129.7h.01M161.5 150.0h.01M175.0 136.6h.01M185.9 134.3h.01M196.4 122.9h.01M209.3 111.2h.01M223.5 98.7h.01M195.4 123.0h.01M201.4 120.2h.01M204.3 114.3h.01M225.2 98.3h.01M149.4 162.7h.01M173.4 142.7h.01M165.1 150.5h.01M293.1 146.3h.01M219.0 106.5h.01M200.2 137.7h.01M156.1 158.1h.01M181.4 144.9h.01M188.8 171.8h.01M291.6 167.3h.01M321.2 160.0h.01M196.3 176.0h.01M281.4 156.7h.01M186.5 146.1h.01M233.9 125.3h.01M195.6 149.0h.01M228.1 135.0h.01M225.9 150.9h.01M193.9 133.6h.01M187.9 131.5h.01M203.9 127.0h.01M229.0 113.4h.01M176.2 156.9h.01M188.7 134.4h.01M190.8 147.1h.01M179.0 135.7h.01M175.1 146.6h.01M154.5 164.2h.01M215.6 129.0h.01M192.8 157.8h.01M208.5 110.9h.01M190.4 139.8h.01M173.6 145.7h.01M173.9 145.0h.01M196.9 143.4h.01M221.2 105.9h.01M222.7 114.7h.01M190.3 140.4h.01M279.6 94.5h.01M214.4 138.9h.01M205.5 132.7h.01M227.5 115.0h.01M216.3 130.7h.01M217.2 129.8h.01M161.9 155.9h.01M216.5 109.9h.01M211.2 117.1h.01M205.3 113.9h.01M244.1 101.2h.01M236.0 106.0h.01M204.7 139.5h.01M210.1 132.4h.01M180.8 143.4h.01M201.9 126.7h.01M232.1 117.5h.01M216.5 124.3h.01M170.3 145.7h.01M168.7 161.0h.01M160.7 155.8h.01M193.6 129.6h.01M177.1 137.7h.01M155.1 159.6h.01M182.5 133.8h.01M194.0 124.2h.01M184.9 133.0h.01M164.4 149.6h.01M190.2 123.5h.01M184.3 130.4h.01M164.3 145.3h.01M159.0 153.1h.01M187.5 146.6h.01M231.0 96.5h.01M174.4 140.8h.01M188.0 129.1h.01M177.4 135.5h.01M158.0 152.7h.01M186.1 141.7h.01M168.2 145.4h.01M179.5 140.9h.01M181.3 143.1h.01M203.8 117.1h.01M187.0 132.1h.01M181.9 133.4h.01M194.4 134.1h.01M166.4 150.4h.01M184.1 132.1h.01M192.1 123.6h.01M193.3 122.1h.01M225.6 101.4h.01M180.6 134.3h.01M213.9 103.1h.01M193.6 123.2h.01M191.4 141.0h.01M206.0 111.6h.01M200.3 118.8h.01M188.1 128.0h.01M144.3 165.4h.01M172.2 142.4h.01M173.4 142.5h.01M171.3 145.1h.01M189.6 133.9h.01M176.1 141.6h.01M164.6 149.3h.01M151.9 159.3h.01M165.7 156.3h.01M170.6 146.9h.01M170.8 151.1h.01M167.2 146.0h.01M156.6 168.5h.01M150.6 162.2h.01M158.6 153.8h.01M156.6 158.7h.01M195.8 129.0h.01M181.5 134.5h.01M195.0 123.5h.01M187.1 132.5h.01M143.8 164.6h.01M146.1 168.3h.01M176.8 143.1h.01M169.0 147.5h.01M193.2 137.3h.01M183.7 135.6h.01M209.6 109.0h.01M195.3 124.5h.01M205.7 147.9h.01M237.1 174.6h.01M171.6 173.4h.01M170.9 190.0h.01M203.8 180.1h.01M221.8 182.1h.01M140.2 173.6h.01M165.0 164.8h.01M157.4 170.4h.01M160.5 164.6h.01M163.9 160.7h.01M153.4 178.5h.01M139.7 178.4h.01M172.7 165.0h.01M146.3 175.1h.01M150.0 172.7h.01M162.8 153.6h.01M166.1 169.1h.01M199.6 149.9h.01M139.7 182.2h.01M166.2 150.5h.01M313.7 108.4h.01M183.2 136.1h.01M206.7 122.1h.01M196.8 121.5h.01M216.1 107.2h.01M211.7 108.7h.01M206.9 117.1h.01M234.0 88.4h.01M221.2 95.8h.01M217.6 100.3h.01M256.2 84.5h.01M199.9 127.6h.01M187.2 135.3h.01M201.5 129.5h.01M222.3 104.5h.01M208.1 117.3h.01M203.5 114.7h.01M195.2 125.5h.01M177.8 144.9h.01M191.1 123.9h.01M188.0 128.9h.01M192.0 126.8h.01M205.8 111.7h.01M195.9 119.5h.01M200.2 121.6h.01M199.7 138.8h.01M210.9 114.9h.01M197.0 122.9h.01M222.9 120.0h.01M186.3 129.1h.01M172.0 152.5h.01M155.6 162.4h.01M157.9 161.4h.01M175.6 141.2h.01M218.6 101.1h.01M181.1 136.3h.01M185.1 136.4h.01M164.8 155.3h.01M157.5 157.0h.01M167.4 152.2h.01M137.6 187.0h.01M179.6 147.5h.01M139.9 169.6h.01M167.4 149.3h.01M164.8 154.0h.01M146.5 165.3h.01M205.2 148.7h.01M194.8 123.9h.01M212.6 125.5h.01M221.9 142.6h.01M176.5 162.9h.01M136.4 179.4h.01M171.0 157.6h.01M175.2 145.1h.01M177.5 152.7h.01M186.6 135.1h.01M159.8 175.1h.01M147.1 171.1h.01M196.8 149.9h.01M215.2 150.0h.01M142.6 179.3h.01M149.1 169.4h.01M156.8 162.5h.01M166.0 156.9h.01M188.1 135.0h.01M171.8 154.7h.01M147.6 163.8h.01M154.7 155.2h.01M143.2 168.9h.01M159.3 157.0h.01M195.8 137.5h.01M169.9 145.2h.01M182.7 133.6h.01M177.6 138.0h.01M207.4 113.5h.01M217.9 122.0h.01M227.6 114.1h.01M195.8 127.0h.01M192.8 132.6h.01M172.9 144.5h.01M184.8 131.2h.01M196.9 124.1h.01M184.1 135.4h.01M230.5 96.9h.01M222.5 102.5h.01M176.5 136.7h.01M190.2 131.2h.01M205.1 118.6h.01M160.8 168.4h.01M120.6 186.4h.01M150.3 162.7h.01M145.0 173.2h.01M156.3 157.8h.01M190.1 142.2h.01M197.0 127.0h.01M191.1 131.4h.01M180.0 133.1h.01M165.4 145.9h.01M185.9 146.1h.01M173.8 149.6h.01M153.6 168.0h.01M157.4 164.0h.01M184.7 137.3h.01M134.0 175.0h.01M161.4 150.1h.01M164.9 162.9h.01M185.9 159.0h.01M156.1 158.0h.01M163.5 153.3h.01M226.2 153.8h.01M173.9 150.7h.01M277.5 119.4h.01M193.0 190.8h.01M159.2 165.9h.01M176.0 137.0h.01M176.6 143.0h.01M143.9 176.7h.01M197.0 127.1h.01M208.3 126.5h.01M202.1 116.7h.01M185.6 127.1h.01M210.9 109.1h.01M185.9 130.7h.01M208.9 120.2h.01M227.0 102.2h.01M193.8 138.0h.01M186.1 131.3h.01M191.5 156.5h.01M171.3 158.0h.01M170.0 148.3h.01M197.0 131.0h.01M158.6 155.1h.01M192.2 137.3h.01M206.0 133.5h.01M175.5 142.2h.01M196.9 138.2h.01M163.6 152.7h.01M160.0 156.6h.01M203.1 118.4h.01M184.5 135.6h.01M149.5 165.6h.01M183.3 148.6h.01M192.4 128.2h.01M155.7 167.0h.01M207.8 122.1h.01M209.9 111.5h.01M188.3 127.9h.01M174.6 137.9h.01M209.7 117.2h.01M152.6 163.5h.01M170.1 141.7h.01M235.4 115.0h.01M214.5 109.7h.01M213.1 106.7h.01M185.8 140.7h.01M193.1 129.3h.01M188.4 160.3h.01M188.8 137.9h.01M153.4 173.2h.01M163.7 176.8h.01M185.9 148.2h.01M183.4 151.1h.01M155.3 167.8h.01M210.4 125.0h.01M135.0 181.9h.01M179.3 143.7h.01M202.7 137.4h.01M192.1 151.2h.01M166.1 155.2h.01M121.9 188.6h.01M173.1 151.3h.01M167.5 149.7h.01M166.2 152.6h.01M197.9 166.4h.01M272.1 144.7h.01M166.0 161.7h.01M216.6 148.1h.01M250.5 142.9h.01M192.1 135.0h.01M208.6 150.7h.01M179.7 141.1h.01M196.9 121.6h.01M200.5 115.1h.01M183.7 137.0h.01M192.5 131.1h.01M202.6 130.5h.01M182.6 130.0h.01M193.0 127.3h.01M193.5 134.2h.01M211.3 111.0h.01M197.2 125.0h.01M220.1 98.5h.01M216.1 102.9h.01M216.7 102.4h.01M230.5 91.1h.01M225.7 98.6h.01M232.1 90.6h.01M216.3 106.4h.01M206.8 119.5h.01M221.4 103.2h.01M173.1 142.5h.01M228.5 100.8h.01M228.1 93.6h.01M201.9 117.4h.01M198.9 116.5h.01M201.0 114.8h.01M207.5 114.6h.01M220.0 101.1h.01M239.8 96.6h.01M172.7 140.9h.01M164.9 154.0h.01M165.9 173.3h.01M290.3 138.1h.01M239.1 89.1h.01M221.4 97.6h.01M166.0 149.4h.01M182.8 144.2h.01M157.8 160.1h.01M179.6 133.1h.01M199.5 119.7h.01M204.9 131.3h.01M201.5 134.0h.01M187.8 129.1h.01M196.7 124.3h.01M183.6 129.2h.01M186.7 155.1h.01M161.5 156.1h.01M171.8 146.6h.01M200.7 122.0h.01M183.5 132.8h.01M176.4 143.6h.01M182.9 133.3h.01M213.0 105.0h.01M161.3 152.1h.01M178.9 152.0h.01M207.9 115.5h.01M164.6 149.6h.01M166.5 150.8h.01M194.4 123.7h.01M185.5 132.6h.01M185.1 129.4h.01M191.5 124.1h.01M204.1 127.8h.01M159.2 159.1h.01M207.9 117.4h.01M181.3 146.3h.01M208.1 142.9h.01M180.8 151.8h.01M173.9 141.7h.01M225.6 91.9h.01M189.7 127.7h.01M182.5 135.0h.01M181.4 150.1h.01M187.4 131.4h.01M165.8 152.3h.01M182.5 140.6h.01M189.0 129.3h.01M176.6 156.0h.01M190.3 122.7h.01M162.7 151.4h.01M140.7 171.3h.01M191.9 129.6h.01M174.0 149.4h.01M148.6 165.6h.01M168.4 143.5h.01M167.5 163.2h.01M167.3 148.2h.01M134.9 173.3h.01M193.2 126.2h.01M158.3 155.8h.01M169.1 144.8h.01M176.5 144.9h.01M174.5 146.1h.01M199.4 119.3h.01M177.4 140.0h.01M252.0 80.7h.01M196.4 118.1h.01M174.5 152.1h.01M182.0 141.0h.01M181.3 137.0h.01M196.7 122.4h.01M179.2 133.7h.01M168.7 146.1h.01M190.2 132.4h.01M192.8 121.6h.01M202.7 121.6h.01M184.8 132.3h.01M196.9 123.3h.01M184.7 146.7h.01M205.6 116.9h.01M146.8 175.5h.01M228.8 113.3h.01M209.5 114.0h.01M172.1 144.6h.01M192.9 127.1h.01M181.3 146.6h.01M173.1 138.6h.01M228.7 95.3h.01M198.4 120.1h.01M194.5 131.6h.01M191.8 131.7h.01M158.5 151.5h.01M178.9 146.2h.01M187.1 151.0h.01M150.9 170.6h.01M151.9 167.9h.01M161.5 151.3h.01M195.3 139.3h.01M205.4 147.8h.01M149.6 174.2h.01M183.5 143.6h.01M147.3 161.9h.01M175.4 143.9h.01M179.8 139.5h.01M203.5 121.5h.01M167.9 147.5h.01M224.7 128.3h.01M165.2 150.4h.01M200.0 120.3h.01M217.7 99.1h.01M197.0 126.8h.01M186.4 135.2h.01M231.4 134.4h.01M168.5 155.2h.01M190.9 132.3h.01M210.7 116.1h.01M193.0 140.1h.01M190.1 146.0h.01M257.0 140.2h.01M189.6 141.2h.01M184.9 142.9h.01M185.1 135.0h.01M214.8 148.1h.01M307.5 155.2h.01M192.5 136.4h.01M184.1 136.1h.01M169.0 148.3h.01M155.6 157.8h.01M190.4 135.6h.01M181.8 133.3h.01M215.2 114.6h.01M155.3 161.6h.01M186.1 140.0h.01M165.5 154.5h.01M179.9 139.5h.01M174.9 142.7h.01M214.8 130.0h.01M230.0 141.8h.01M195.7 127.2h.01M198.0 131.6h.01M192.9 156.2h.01M242.5 103.1h.01M190.8 136.0h.01M229.8 95.5h.01M184.0 139.0h.01M142.8 166.8h.01M222.8 140.2h.01M222.3 117.0h.01M199.7 127.6h.01M172.5 152.7h.01M201.2 176.4h.01M263.6 188.6h.01M213.5 107.0h.01M154.7 173.7h.01M163.5 166.9h.01M109.7 222.0h.01M159.8 170.8h.01M174.8 139.9h.01M197.6 125.1h.01M209.0 129.5h.01M172.7 147.5h.01M200.9 121.7h.01M203.7 124.4h.01M191.1 129.1h.01M231.0 97.1h.01M215.2 108.2h.01M180.2 139.1h.01M203.3 115.9h.01M179.8 133.8h.01M163.7 168.7h.01M162.5 151.1h.01M144.2 174.3h.01M187.1 133.5h.01M176.9 137.3h.01M219.7 106.6h.01M181.0 134.9h.01M171.7 140.3h.01M161.1 151.5h.01M199.7 138.7h.01M193.9 126.1h.01M194.2 131.5h.01M196.7 120.9h.01M210.4 106.6h.01M232.2 91.1h.01M169.6 154.8h.01M191.0 130.6h.01" stroke="#007766" stroke-linecap="round" stroke-width="4" opacity="0.43"/>
+<path d="M142.5 161.1h.01M176.0 134.2h.01M222.0 88.4h.01M190.1 121.3h.01M181.0 127.6h.01M189.0 123.5h.01M145.4 161.0h.01M166.7 142.3h.01M192.2 120.2h.01" stroke="#bd500c" stroke-linecap="round" stroke-width="5" opacity="0.91"/>
+<path d="M396.8 151.2L376.8 127.2" fill="none" stroke="#192841" stroke-width="1.5" />
+<text x="375.8" y="121.2" fill="#192841" font-size="14" font-weight="650" text-anchor="end">Chunk 26</text>
+<circle cx="396.8" cy="151.2" r="5" stroke="white" fill="#192841"/>
+<text x="232.0" y="297.0" fill="#192841" font-size="15" font-weight="650" text-anchor="middle">Initial PPL</text>
+</svg>
+<div class="small">
+<span class="num">555 / 564</span>
+<b>contexts improved.</b>
+<p><b class="teal">Below the line</b> means lower PPL with the final embedding fit. <b class="orange">Nine</b> contexts got worse. Seven started above 100 PPL. None finished above 100.</p>
+<p>On chunk 26, PPL fell from 630.03 to 10.96. Correct predictions rose from 30 to 124 out of 255.</p>
+</div>
+</div>
+<figcaption>Each dot compares the same 512-token context before and after the change. Both axes use logarithmic scales. A fixed distance on an axis represents a fixed ratio.</figcaption>
+</figure>
+<h3>Checks and limits</h3>
+<ul class="small">
+<li><b>Split.</b> Calibration used WikiText-2 train. WikiText-2 test yielded 289,078 tokens. We scored 255 predictions in the second half of each complete context and dropped the last 310 tokens. All five models saw the same 143,820 targets.</li>
+<li><b>Selection.</b> We used the first four test contexts to choose variants. Excluding the first eight, PPL still fell from 18.7372 to 13.9982 and accuracy rose from 42.02% to 45.48%.</li>
+<li><b>Conversion.</b> The initial implementation reproduced all 292 prototype tensors. Only <code>token_embd.weight</code> changed in the final model. All sign bits matched. Repeating the conversion reproduced the entire file byte for byte.</li>
+<li><b>Arithmetic.</b> All 108 scalar versus NEON projection checks matched. The packed matrix and imatrix tests, four CPU backend cases and 108 GGUF tests passed. A separate IQ scoring kernel matched all 2,717,908,992 affected FP32 outputs in the four-context check. We timed IQ2_S with the standard kernels.</li>
+</ul>
+<h3>Run the calibrated conversion</h3>
+<p class="small">Use F16 and BF16 copies of the same decoder with the same tokenizer. These commands reproduce the workflow. We added top-1 logging to a local copy of the perplexity scoring loop.</p>
+<pre>llama-imatrix -m F16.gguf -f train-sample.txt -o imatrix.gguf -c 512 -b 512 -ub 512 \
+  --chunks 16 -t 8 -ngl 0 --no-ppl --no-repack --load-mode none
+llama-quantize --imatrix imatrix.gguf BF16.gguf tuned.gguf S3D8 8
+llama-perplexity -m tuned.gguf -f wiki.test.raw -c 512 -b 512 -ub 512 -t 8 -ngl 0 --no-repack
+llama-bench -m tuned.gguf -p 128 -n 64 -b 128 -ub 128 -t 8 -ngl 0 -r 5 --repack 0</pre>
+<details class="screen"><summary>Build settings, calibration text and code paths</summary>
+<p>For calibration, we took 64 passages from evenly spaced points in <code>wiki.train.raw</code>. Each starts after the next newline and ends at the first newline at least 630 characters later. Join passages with two newlines. We used the first 16 complete 512-token contexts. The fit used no test activations or labels.</p>
+<pre>cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON \
+  -DGGML_METAL=OFF -DGGML_BLAS=OFF -DGGML_ACCELERATE=OFF \
+  -DGGML_MACHINE_SUPPORTS_sme=OFF -DGGML_CPU_KLEIDIAI=OFF \
+  -DLLAMA_BUILD_TESTS=ON -DLLAMA_BUILD_SERVER=OFF
+cmake --build build -j 10 --target llama-quantize llama-imatrix llama-bench \
+  llama-perplexity test-quantize-fns test-backend-ops test-gguf
+export PATH="$PWD/build/bin:$PATH"
+test-quantize-fns -v
+test-backend-ops test -b CPU -p s3d8
+test-gguf</pre>
+<p>Both fits are in <code>ggml/src/ggml-quants.c</code>. Look for <code>quantize_s3d8_imatrix</code> and <code>ggml_quantize_s3d8_embedding</code>. Layer selection is in <code>src/llama-quant.cpp</code>. Without <code>--imatrix</code>, the original direct fit remains in use. We checked it byte for byte on four real projection matrices.</p>
+</details>
+<p class="sources note">Source revisions &nbsp;·&nbsp; llama.cpp <code>codex/s3d8</code> &nbsp;·&nbsp; <code>bcade9ed1</code> format &nbsp;·&nbsp; <code>0861008c8</code> NEON &nbsp;·&nbsp; <code>495bf534b</code> calibration &nbsp;·&nbsp; <a href="https://github.com/graphcore-research/llama-mobile-vlm/tree/1127af864b024a72e252d789c1a7e3943c11e597">llama-mobile-vlm</a> <code>1127af864</code></p>
+</article>
+</main>
+<script>
+const slider = document.getElementById('ratio')
+function showMean() {
+    const h = Number(slider.value)
+    const centre = (2 + h * 8) / (1 + h)
+    const label = String(Number(centre.toFixed(2)))
+    const tie = centre % 1 === 0.5
+    const mean = document.getElementById('mean')
+    mean.style.left = (100 * h / (1 + h)) + '%'
+    mean.value = label
+    document.getElementById('importance').textContent = h + '×'
+    document.getElementById('working').textContent = '(2 + ' + h + ' × 8) / (1 + ' + h + ') ' + (Number(label) === centre ? '=' : '≈') + ' ' + label
+    document.getElementById('tie').textContent = tie ? ' (ties round to even)' : ''
+    document.getElementById('stored').textContent = tie ? 2 * Math.round(centre / 2) : Math.round(centre)
+}
+slider.addEventListener('input', showMean)
+showMean()
+</script>
+</body>
+</html>
