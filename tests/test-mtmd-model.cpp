@@ -1099,6 +1099,36 @@ static bool make_mmproj_g2(projector_type proj, mmproj_writer & w, test_model & 
                 }
                 tm.vision = true;
             } break;
+        case PROJECTOR_TYPE_MLLAMA:
+            {
+                const uint32_t image_size = 64;
+                const uint32_t patch_size = 16;
+                const int64_t n_pos = (image_size / patch_size) * (image_size / patch_size) + 1;
+                add_vision_kv(w, proj, hp, image_size, patch_size);
+                w.kv(KEY_N_GLOBAL_LAYERS, 1u);
+                w.kv(KEY_PREPROC_MAX_TILES, 4u);
+                w.kv(fmt(KEY_FEATURE_LAYERS, "vision"), std::vector<int32_t>{1});
+                w.tensor(TN_PATCH_EMBD, {patch_size * patch_size * 3, hp.n_embd});
+                w.tensor(TN_CLASS_EMBD, {hp.n_embd});
+                w.tensor(fmt(TN_POS_EMBD, "v"), {hp.n_embd, n_pos});
+                w.norm  (fmt(TN_LN_PRE, "v", "weight"), hp.n_embd);
+                w.tensor(fmt(TN_LN_PRE, "v", "bias"), {hp.n_embd});
+                w.tensor(fmt(TN_TILE_PRE,      "weight"), {4 * hp.n_embd, 9});
+                w.tensor(fmt(TN_TILE_POST,     "weight"), {4 * hp.n_embd, 9});
+                w.tensor(fmt(TN_TILE_POS_EMBD, "weight"), {4 * hp.n_embd * n_pos, 9});
+                w.tensor(fmt(TN_TILE_PRE,      "scale"), {1});
+                w.tensor(fmt(TN_TILE_POST,     "scale"), {1});
+                w.tensor(fmt(TN_TILE_POS_EMBD, "scale"), {1});
+                vit_opts o;
+                o.qkv_bias = o.o_bias = false;
+                add_vit(w, "v", hp.n_layer, hp.n_embd, hp.n_ff, o);
+                w.tensor(fmt(TN_LS_1, "v", 1, "weight"), {1});
+                w.tensor(fmt(TN_LS_2, "v", 1, "weight"), {1});
+                w.tensor(fmt(TN_LLAVA_PROJ, 0, "weight"), {2 * hp.n_embd, H});
+                w.tensor(fmt(TN_LLAVA_PROJ, 0, "bias"), {H});
+                tm.vision = true;
+                tm.image_sizes = {{32, 32}, {128, 64}, {64, 128}, {128, 128}};
+            } break;
         case PROJECTOR_TYPE_LLAMA4:
             {
                 // unfold-conv patch embd, CLS, 2D rope, pixel shuffle by 2, llava-uhd tiles
@@ -4947,7 +4977,17 @@ static void run_encode(run_ctx & rc, const test_model & tm) {
             if (tm.test_decode && !first) {
                 first.reset(mtmd_input_chunk_copy(chunk));
             }
-            const size_t n = mtmd_input_chunk_get_n_tokens(chunk) * (size_t) tm.n_embd_out;
+            const mtmd_image_tokens * image = mtmd_input_chunk_get_tokens_image(chunk);
+            const size_t rows = image ? mtmd_image_tokens_get_n_tokens(image) : mtmd_input_chunk_get_n_tokens(chunk);
+            if (mtmd_input_chunk_is_cross_attn(chunk)) {
+                const size_t valid = mtmd_image_tokens_get_n_valid_tokens(image);
+                if (mtmd_input_chunk_get_n_tokens(chunk) != 1 || mtmd_input_chunk_get_n_pos(chunk) != 1 ||
+                    valid == 0 || valid > rows) {
+                    rc.fail(inp.name, "invalid cross-attention token counts");
+                    return;
+                }
+            }
+            const size_t n = rows * tm.n_embd_out;
             const float * embd = mtmd_get_output_embd(rc.ctx);
             out.insert(out.end(), embd, embd + n);
         }

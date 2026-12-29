@@ -107,6 +107,40 @@ private:
     bool enabled_;
 };
 
+static int32_t decode_text(llama_context * lctx, const mtmd_input_chunk * chunk,
+        llama_pos n_past, llama_seq_id seq_id, int32_t n_batch, bool logits_last, llama_pos * new_n_past) {
+    size_t n_tokens;
+    const auto tokens = mtmd_input_chunk_get_tokens_text(chunk, &n_tokens);
+    llama_batch_ext_ptr text_batch(llama_batch_ext_init(lctx));
+    size_t i = 0;
+    while (i < n_tokens) { // split into batches
+        llama_batch_ext_clear(text_batch.get());
+        int32_t n_added = 0;
+        int32_t idx     = -1;
+        for (; i < n_tokens && n_added < n_batch; i++) {
+            idx = llama_batch_ext_add_token(text_batch.get(), seq_id, tokens[i]);
+            if (idx < 0) {
+                return idx;
+            }
+            llama_pos pos = n_past++;
+            llama_batch_ext_set_pos(text_batch.get(), idx, &pos);
+            n_added++;
+        }
+        bool is_last_token = (i == n_tokens);
+        if (logits_last && is_last_token) {
+            llama_batch_ext_set_output_logits(text_batch.get(), idx, true);
+        }
+        const int32_t ret = llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, text_batch.get());
+        if (ret != 0) {
+            LOG_ERR("failed to decode text\n");
+            return ret;
+        }
+        *new_n_past = n_past;
+    }
+
+    return 0;
+}
+
 // Helper function for decoding an image whose embeddings have already been calculated
 static int32_t decode_chunk(
         mtmd_context * ctx,
@@ -120,7 +154,8 @@ static int32_t decode_chunk(
         llama_pos * new_n_past,
         mtmd_helper_post_decode_callback callback,
         mtmd_helper_post_decode_range_callback range_callback,
-        void * user_data) {
+        void * user_data,
+        bool logits_last = false) {
     GGML_ASSERT(n_batch > 0);
     auto chunk_type = mtmd_input_chunk_get_type(chunk);
     const char * name = chunk_type == MTMD_INPUT_CHUNK_TYPE_IMAGE ? "image" : "audio";
@@ -134,6 +169,23 @@ static int32_t decode_chunk(
     int n_pos_per_embd = mtmd_decode_use_mrope(ctx) ? 4 : 1;
 
     int32_t n_tokens = mtmd_input_chunk_get_n_tokens(chunk);
+    if (mtmd_input_chunk_is_cross_attn(chunk)) {
+        const auto * image = mtmd_input_chunk_get_tokens_image(chunk);
+        const float * data = encoded_embd ? encoded_embd : mtmd_batch_get_output_embd(mbatch, chunk);
+        const llama_embd rows = { data, mtmd_image_tokens_get_n_tokens(image), (size_t) n_mmproj_embd };
+        if (!llama_set_cross_attention(lctx, seq_id, n_past + n_tokens - 1, rows, mtmd_image_tokens_get_n_valid_tokens(image))) {
+            LOG_ERR("failed to set image for cross attention\n");
+            return -1;
+        }
+        const int32_t ret = decode_text(lctx, chunk, n_past, seq_id, n_batch, logits_last, new_n_past);
+        if (ret != 0) {
+            // The prefix depends on the image even if decoding stopped before the marker.
+            llama_memory_seq_rm(llama_get_memory(lctx), seq_id, n_past, -1);
+            *new_n_past = n_past;
+        }
+        return ret;
+    }
+
     int32_t i_batch = 0;
     int32_t n_img_batches = (n_tokens + n_batch - 1) / n_batch;
     std::unique_ptr<decode_embd_batch> batch_embd;
@@ -251,34 +303,7 @@ int32_t mtmd_helper_eval_chunk_single(mtmd_context * ctx,
     auto chunk_type = mtmd_input_chunk_get_type(chunk);
 
     if (chunk_type == MTMD_INPUT_CHUNK_TYPE_TEXT) {
-        size_t n_tokens;
-        const auto tokens = mtmd_input_chunk_get_tokens_text(chunk, &n_tokens);
-        // LOG_INF("decoding text chunk, n_tokens = %zu\n", n_tokens);
-        llama_batch_ext_ptr text_batch(llama_batch_ext_init(lctx));
-        size_t i = 0;
-        while (i < n_tokens) { // split into batches
-            llama_batch_ext_clear(text_batch.get());
-            int32_t n_added = 0;
-            int32_t idx     = -1;
-            for (; i < n_tokens && n_added < n_batch; i++) {
-                idx = llama_batch_ext_add_token(text_batch.get(), seq_id, tokens[i]);
-                GGML_ASSERT(idx >= 0);
-                llama_pos pos = n_past++;
-                llama_batch_ext_set_pos(text_batch.get(), idx, &pos);
-                n_added++;
-            }
-            bool is_last_token = (i == n_tokens);
-            if (logits_last && is_last_token) {
-                llama_batch_ext_set_output_logits(text_batch.get(), idx, true);
-            }
-            ret = llama_process(lctx, LLAMA_PROCESS_TYPE_DECODE, text_batch.get());
-            if (ret != 0) {
-                LOG_ERR("failed to decode text\n");
-                return ret;
-            }
-            *new_n_past += n_added;
-        }
-
+        return decode_text(lctx, chunk, n_past, seq_id, n_batch, logits_last, new_n_past);
     } else if (chunk_type == MTMD_INPUT_CHUNK_TYPE_IMAGE || chunk_type == MTMD_INPUT_CHUNK_TYPE_AUDIO) {
         const char * name = chunk_type == MTMD_INPUT_CHUNK_TYPE_IMAGE ? "image" : "audio";
         int64_t t0 = ggml_time_ms();
@@ -297,7 +322,7 @@ int32_t mtmd_helper_eval_chunk_single(mtmd_context * ctx,
 
         LOG_INF("%s slice encoded in %" PRId64 " ms\n", name, ggml_time_ms() - t0);
 
-        ret = mtmd_helper_decode_batch_chunk(ctx, lctx, chunk, batch.get(), n_past, seq_id, n_batch, new_n_past, nullptr, nullptr);
+        ret = decode_chunk(ctx, lctx, chunk, batch.get(), nullptr, n_past, seq_id, n_batch, new_n_past, nullptr, nullptr, nullptr, logits_last);
         if (ret != 0) {
             LOG_ERR("failed to decode %s\n", name);
             return ret;

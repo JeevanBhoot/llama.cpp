@@ -864,6 +864,10 @@ std::unique_ptr<mtmd_graph> mtmd_get_graph_builder(mtmd_subcontext * ctx, const 
             {
                 builder = std::make_unique<mtmd_graph_llama4>(ctx, img);
             } break;
+        case PROJECTOR_TYPE_MLLAMA:
+            {
+                builder = std::make_unique<mtmd_graph_mllama>(ctx, img);
+            } break;
         case PROJECTOR_TYPE_VOXTRAL_RT:
             {
                 builder = std::make_unique<mtmd_graph_voxtral_rt>(ctx, img, params ? params->enc_state : nullptr);

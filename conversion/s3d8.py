@@ -8,10 +8,12 @@ import numpy as np
 import torch
 from torch import Tensor
 
-from .base import LazyTorchTensor, gguf
+from .base import LazyTorchTensor, ModelBase, gguf, logger
 
 
-def index_sqt(path: Path) -> dict[str, Callable[[], Tensor]]:
+def index_sqt(path: Path, arch: gguf.MODEL_ARCH) -> dict[str, Callable[[], Tensor]]:
+    if any(path.parent.glob("model*.safetensors")):
+        raise ValueError("Provide either model.sqt or safetensors in the model directory")
     with path.open("rb") as f:
         if f.read(8) != b".sqt\x03\x00\x00\x00":
             raise ValueError("Expected squashedtensors version 3")
@@ -19,8 +21,9 @@ def index_sqt(path: Path) -> dict[str, Callable[[], Tensor]]:
         if size > min(path.stat().st_size - 16, 128 << 20):
             raise ValueError("Invalid squashedtensors header size")
         header = json.loads(f.read(size))
-    if header.pop("__metadata__")["config"]["vision"] is not None:
-        raise ValueError("Only text checkpoints are supported")
+    has_vision = header.pop("__metadata__")["config"]["vision"] is not None
+    if has_vision != (arch in (gguf.MODEL_ARCH.MLLAMA, gguf.MODEL_ARCH.MMPROJ)):
+        raise ValueError("SQT model and config.json disagree on vision support")
 
     tensors: dict[str, Callable[[], Tensor]] = {}
 
@@ -34,7 +37,13 @@ def index_sqt(path: Path) -> dict[str, Callable[[], Tensor]]:
         tensors[name] = lambda: torch.from_numpy(tensor.mmap_bytes()).view(dtype).reshape(shape)
 
     for name, entry in header.items():
+        if name.startswith("vision_model.") != (arch == gguf.MODEL_ARCH.MMPROJ):
+            continue
         name = name.replace("text_model.", "model.").replace("model.lm_head.", "lm_head.")
+        name = name.replace("vision_model.multi_modal_projector.", "multi_modal_projector.")
+        name = name.replace(".layers0.", ".transformer.layers.").replace(".layers1.", ".global_transformer.layers.")
+        if name.startswith("vision_model."):
+            name = name.replace(".mlp.up_proj.", ".mlp.fc1.").replace(".mlp.down_proj.", ".mlp.fc2.")
         name = name.replace(".attn.norm.", ".input_layernorm.").replace(".mlp.norm.", ".post_attention_layernorm.")
         name = name.replace(".attn.", ".self_attn.")
         if entry["dtype"] == "S3D8":
@@ -71,7 +80,7 @@ def pack_s3d8(master: Tensor, scale: Tensor, table: Tensor, *, fitted: bool) -> 
     return packed
 
 
-def take_s3d8(tensors: dict[str, Callable[[], Tensor]], name: str, meta: dict) -> tuple[np.ndarray, tuple[int, int]]:
+def take_s3d8(tensors: dict[str, Callable[[], Tensor]], name: str, meta: dict) -> tuple[Tensor, Tensor, Tensor, tuple[int, int]]:
     def load(suffix: str) -> Tensor:
         return LazyTorchTensor.to_eager(tensors.pop(name + suffix)())
 
@@ -105,5 +114,30 @@ def take_s3d8(tensors: dict[str, Callable[[], Tensor]], name: str, meta: dict) -
         raise ValueError(f"Invalid S3D8 data for {name}")
     if master is not None:
         packed = pack_s3d8(master, scale, table, fitted=meta["scaling_mode"] == "parameter")
-    data = np.concatenate([t.contiguous().view(torch.uint8).numpy().ravel() for t in (table, scale, packed)])
-    return data, (n, k)
+    return table, scale, packed.reshape((n + 2)//3, -1), (n, k)
+
+
+def s3d8_names(tensors: dict[str, Callable[[], Tensor]]) -> list[str]:
+    return [name.rsplit(".", 1)[0] for name in tensors
+            if (name.endswith(".weight.packed") and name.removesuffix(".packed") + ".table" in tensors)
+            or (name.endswith(".weight.master") and "_quantisation_meta" in tensors)]
+
+
+def write_s3d8(model: ModelBase, names: list[str]) -> None:
+    if model.is_big_endian or model.fuse_qkv:
+        raise ValueError("S3D8 import requires little-endian weights with separate Q, K and V")
+    tensors = model.model_tensors
+    meta = {}
+    if "_quantisation_meta" in tensors:
+        meta = json.loads(LazyTorchTensor.to_eager(tensors.pop("_quantisation_meta")()).numpy().tobytes())
+    for name in names:
+        logger.info("Exporting S3D8 tensor %s", name)
+        table, scale, packed, shape = take_s3d8(tensors, name, meta)
+        # Keep triplets intact when permuting the projector input columns.
+        bid = next((int(part) for part in name.split(".") if part.isdecimal()), None)
+        [(new_name, codes)] = model.modify_tensors(packed, name, bid)
+        data = np.concatenate([t.contiguous().view(torch.uint8).numpy().ravel() for t in (table, scale, codes)])
+        model.gguf_writer.add_tensor(new_name, data, raw_shape=shape, raw_dtype=gguf.GGMLQuantizationType.S3D8)
+    for name in list(tensors):
+        if name.endswith(".weight.weight"):
+            tensors[name.removesuffix(".weight")] = tensors.pop(name)

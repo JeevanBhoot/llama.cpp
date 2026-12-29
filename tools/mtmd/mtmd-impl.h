@@ -57,6 +57,7 @@
 #define KEY_IMAGE_INPUT_MAX_PIXELS  "clip.vision.image_input_max_pixels"
 #define KEY_PREPROC_MIN_TILES       "clip.vision.preproc_min_tiles"
 #define KEY_PREPROC_MAX_TILES       "clip.vision.preproc_max_tiles"
+#define KEY_N_GLOBAL_LAYERS         "clip.vision.num_global_layers"
 #define KEY_PREPROC_IMAGE_SIZE      "clip.vision.preproc_image_size"
 #define KEY_PREPROC_TILE_SIZE       "clip.vision.preproc_tile_size"
 #define KEY_PREPROC_MAX_PIXELS_TOLERANCE "clip.vision.preproc_max_pixels_tolerance"
@@ -127,6 +128,9 @@
 //
 
 #define TN_POS_EMBD        "%s.position_embd.weight"
+#define TN_TILE_POS_EMBD   "v.tile_position_embd.%s"
+#define TN_TILE_PRE        "v.tile_pre.%s"
+#define TN_TILE_POST       "v.tile_post.%s"
 #define TN_CLASS_EMBD      "v.class_embd"
 #define TN_CLASS_POS_EMBD  "v.class_position_embd.weight"
 #define TN_PATCH_EMBD      "v.patch_embd.weight"  // not rename tensor with ".0" postfix for backward compat
@@ -565,6 +569,7 @@ enum projector_type {
     PROJECTOR_TYPE_ULTRAVOX,
     PROJECTOR_TYPE_INTERNVL,
     PROJECTOR_TYPE_LLAMA4,
+    PROJECTOR_TYPE_MLLAMA,
     PROJECTOR_TYPE_QWEN2A,
     PROJECTOR_TYPE_QWEN3A,
     PROJECTOR_TYPE_FISH_RT_A,
@@ -673,6 +678,7 @@ static std::map<projector_type, std::string> PROJECTOR_TYPE_NAMES = {
     { PROJECTOR_TYPE_ULTRAVOX,          "ultravox"},
     { PROJECTOR_TYPE_INTERNVL,          "internvl"},
     { PROJECTOR_TYPE_LLAMA4,            "llama4"},
+    { PROJECTOR_TYPE_MLLAMA,            "mllama"},
     { PROJECTOR_TYPE_QWEN2A,            "qwen2a"},
     { PROJECTOR_TYPE_QWEN3A,            "qwen3a"},
     { PROJECTOR_TYPE_FISH_RT_A,         "fish_rt_a"},

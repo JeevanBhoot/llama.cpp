@@ -1394,8 +1394,7 @@ size_t ggml_matrix_size(enum ggml_type type, int64_t ncols, int64_t nrows) {
             return 0;
         }
         // One 32 x 3 magnitude table, one BF16 scale per row, then one byte per output triplet.
-        // Limit the reduction to the range of a signed 32-bit dot product.
-        if (ncols > INT32_MAX/(127*128) || nrows > INT32_MAX) {
+        if (ncols > INT32_MAX - 15 || nrows > INT32_MAX) {
             return SIZE_MAX;
         }
         const uint64_t size = 96 + 2*nrows + ((nrows + 2)/3)*GGML_PAD(ncols, 16);
@@ -3492,6 +3491,8 @@ struct ggml_tensor * ggml_mul_mat_ext(
         struct ggml_tensor  * scale_a,
         struct ggml_tensor  * scale_b) {
     GGML_ASSERT(ggml_can_mul_mat(a, b));
+    // Only dot products need this bound. Embedding lookups can have wider rows.
+    GGML_ASSERT(a->type != GGML_TYPE_S3D8 || a->ne[0] <= INT32_MAX/(127*128));
     GGML_ASSERT(!ggml_is_transposed(a));
     GGML_ASSERT(!ggml_needs_scale(a->type) || scale_a != NULL);
     if (ggml_needs_scale(b->type)) {

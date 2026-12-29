@@ -153,6 +153,16 @@ struct mtmd_graph_llama4 : mtmd_graph {
     ggml_cgraph * build() override;
 };
 
+struct mtmd_graph_mllama : mtmd_graph {
+    static constexpr int max_tiles = 4;
+    static constexpr int n_aspect_ratios = 8;
+    static constexpr int max_grid_side = 40;
+    static constexpr int tile_alignment = 8;
+
+    mtmd_graph_mllama(mtmd_subcontext * ctx, const mtmd_image_f32 & img) : mtmd_graph(ctx, img) {}
+    ggml_cgraph * build() override;
+};
+
 struct mtmd_graph_kimivl : mtmd_graph {
     mtmd_graph_kimivl(mtmd_subcontext * ctx, const mtmd_image_f32 & img) : mtmd_graph(ctx, img) {}
     ggml_cgraph * build() override;

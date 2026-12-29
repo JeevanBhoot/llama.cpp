@@ -452,6 +452,8 @@ public:
     // llama_kv_cache_context specific API
     //
 
+    llama_kv_cache * get_kv() const { return kv; }
+
     uint32_t get_n_kv() const;
     uint32_t get_n_kv_rows() const;
 

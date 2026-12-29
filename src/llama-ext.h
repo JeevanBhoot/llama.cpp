@@ -43,6 +43,15 @@ LLAMA_API int32_t llama_batch_ext_add_embd_tensor(
         int32_t offset,
         int32_t n_tokens);
 
+// Attach projected image rows before decoding the prefix and image token.
+// The final n_rows - n_valid rows are padding. The data is copied.
+LLAMA_API bool llama_set_cross_attention(
+        llama_context * ctx,
+         llama_seq_id   seq_id,
+            llama_pos   image_pos,
+           llama_embd   image,
+               size_t   n_valid);
+
 // FIXME temporary function for better error messages
 LLAMA_API bool llama_arch_supports_save(llm_arch arch);
 

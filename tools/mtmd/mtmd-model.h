@@ -81,6 +81,7 @@ struct mtmd_hparams {
     // 0 = derive from n_embd; set when qkv width != n_embd
     int32_t n_embd_head = 0;
     int32_t n_layer = 0;
+    int32_t n_global_layers = 0;
     int32_t n_merge = 1; // number of patch merges **per-side**
 
     // for preprocessor
@@ -1294,6 +1295,12 @@ struct mtmd_model {
     ggml_tensor * patch_embeddings_1 = nullptr;  // additional patch kernel; interpretation is model-specific (Qwen2VL, Nemotron Omni)
     ggml_tensor * patch_bias = nullptr;
     ggml_tensor * position_embeddings = nullptr;
+    ggml_tensor * tile_pos_embd = nullptr;
+    ggml_tensor * tile_pos_scale = nullptr;
+    ggml_tensor * tile_pre = nullptr;
+    ggml_tensor * tile_pre_scale = nullptr;
+    ggml_tensor * tile_post = nullptr;
+    ggml_tensor * tile_post_scale = nullptr;
     ggml_tensor * rope_freqs = nullptr;
     ggml_tensor * norm_embd_w = nullptr;
     ggml_tensor * norm_embd_b = nullptr;

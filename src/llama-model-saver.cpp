@@ -290,6 +290,16 @@ void llama_model_saver::add_kv_from_model() {
     add_kv(LLM_KV_ATTENTION_GATE_LORA_RANK,          hparams.n_lora_gate);
     add_kv(LLM_KV_ATTENTION_RELATIVE_BUCKETS_COUNT,  hparams.n_rel_attn_bkts);
     add_kv(LLM_KV_ATTENTION_ROPE_PATTERN,            hparams.rope_pattern, true);
+    if (model->arch == LLM_ARCH_MLLAMA) {
+        std::vector<uint32_t> cross_layers;
+        for (uint32_t il = 0; il < hparams.n_layer(); ++il) {
+            if (model->layers[il].attn_q_norm) {
+                cross_layers.push_back(il);
+            }
+        }
+        add_kv(LLM_KV_ATTENTION_CROSS_ATTENTION_LAYERS, cross_layers);
+        add_kv(LLM_KV_ROPE_INTERLEAVED, hparams.rope_interleaved);
+    }
     add_kv(LLM_KV_ATTENTION_SLIDING_WINDOW,          hparams.n_swa);
     if (hparams.swa_type != LLAMA_SWA_TYPE_NONE) {
         // never collapsed to a scalar: the loaders read a scalar as a period

@@ -974,6 +974,40 @@ struct mtmd_model_loader {
                         hparams.set_limit_image_tokens();
                         hparams.set_default_max_tokens(46*46);
                     } break;
+                case PROJECTOR_TYPE_MLLAMA:
+                    {
+                        get_u32(KEY_PREPROC_MAX_TILES, hparams.preproc_max_tiles);
+                        get_u32(KEY_N_GLOBAL_LAYERS, hparams.n_global_layers);
+                        const int n_tiles = hparams.preproc_max_tiles;
+                        const int side = hparams.image_size;
+                        if ((n_tiles != 1 && n_tiles != mtmd_graph_mllama::max_tiles) || side <= 0 || side > 4096 ||
+                            hparams.patch_size <= 0 || side % hparams.patch_size != 0 || side / hparams.patch_size > mtmd_graph_mllama::max_grid_side) {
+                            throw std::runtime_error("invalid Mllama tile layout");
+                        }
+                        const int n_local = hparams.n_layer - hparams.n_global_layers;
+                        if (n_local <= 0 || hparams.n_global_layers <= 0 || hparams.n_layer > (int) gguf_get_n_tensors(ctx_gguf.get()) ||
+                            hparams.n_embd <= 0 || hparams.n_ff <= 0 || hparams.projection_dim <= 0 || hparams.feature_layers.empty() ||
+                            hparams.n_head <= 0 || hparams.n_embd % hparams.n_head != 0 ||
+                            (hparams.n_embd_head && hparams.n_embd_head != hparams.n_embd / hparams.n_head)) {
+                            throw std::runtime_error("invalid Mllama vision layers");
+                        }
+                        int prev = -1;
+                        for (int i : hparams.feature_layers) {
+                            if (i <= prev || i > n_local) {
+                                throw std::runtime_error("invalid Mllama feature layers");
+                            }
+                            prev = i;
+                        }
+                        // Aspect ratio IDs are one-based in row-major order.
+                        hparams.image_res_candidates.clear();
+                        for (int y = 1; y <= n_tiles; ++y) {
+                            for (int x = 1; x * y <= n_tiles; ++x) {
+                                hparams.image_res_candidates.push_back({x * side, y * side});
+                            }
+                        }
+                        hparams.ffn_op = n_tiles == 1 ? FFN_GELU : FFN_GELU_ERF;
+                        log_ffn_op = n_tiles == 1 ? "gelu" : "gelu_erf";
+                    } break;
                 case PROJECTOR_TYPE_LLAMA4:
                     {
                         hparams.rope_theta = 10000.0f;
@@ -4129,6 +4163,59 @@ struct mtmd_model_loader {
                     model.mm_boi = get_tensor(mtmd_format(TN_TOK_BOI));
                     model.mm_eoi = get_tensor(mtmd_format(TN_TOK_EOI));
                 } break;
+            case PROJECTOR_TYPE_MLLAMA:
+                {
+                    const int n_tiles = hparams.preproc_max_tiles;
+                    const int64_t d = hparams.n_embd;
+                    const int64_t side = hparams.image_size / hparams.patch_size;
+                    const int64_t n_pos = side * side + 1;
+                    auto shape = [](const ggml_tensor * t, int64_t cols, int64_t rows = 1, int64_t ne2 = 1, int64_t ne3 = 1) {
+                        return t && t->ne[0] == cols && t->ne[1] == rows && t->ne[2] == ne2 && t->ne[3] == ne3;
+                    };
+                    if (!shape(model.patch_embeddings_0, 3 * hparams.patch_size * hparams.patch_size, d) ||
+                        !shape(model.pre_ln_w, d) || !shape(model.pre_ln_b, d) || !shape(model.post_ln_w, d) || !shape(model.post_ln_b, d)) {
+                        throw std::runtime_error("invalid Mllama vision embeddings");
+                    }
+                    model.tile_post = get_tensor(mtmd_format(TN_TILE_POST, "weight"));
+                    if (n_tiles > 1) {
+                        model.tile_pre        = get_tensor(mtmd_format(TN_TILE_PRE, "weight"));
+                        model.tile_pos_embd   = get_tensor(mtmd_format(TN_TILE_POS_EMBD, "weight"));
+                        model.tile_pre_scale  = get_tensor(mtmd_format(TN_TILE_PRE, "scale"));
+                        model.tile_pos_scale  = get_tensor(mtmd_format(TN_TILE_POS_EMBD, "scale"));
+                        model.tile_post_scale = get_tensor(mtmd_format(TN_TILE_POST, "scale"));
+                        const int64_t n_ratios = hparams.image_res_candidates.size() + 1;
+                        if (!shape(model.class_embedding, d) || !shape(model.position_embeddings, d, n_pos) ||
+                            !shape(model.tile_pre, d * n_tiles, n_ratios) || !shape(model.tile_post, d * n_tiles, n_ratios) ||
+                            !shape(model.tile_pos_embd, d * n_tiles * n_pos, n_ratios) || !shape(model.tile_pre_scale, 1) ||
+                            !shape(model.tile_post_scale, 1) || !shape(model.tile_pos_scale, 1)) {
+                            throw std::runtime_error("invalid Mllama aspect ratio embeddings");
+                        }
+                    } else {
+                        constexpr int tiles = mtmd_graph_mllama::max_tiles;
+                        constexpr int ratios = mtmd_graph_mllama::n_aspect_ratios;
+                        if (!shape(model.class_embedding, d, tiles, ratios) || !shape(model.tile_post, d, tiles, ratios) ||
+                            !shape(model.position_embeddings, d, n_pos - 1, tiles, ratios)) {
+                            throw std::runtime_error("invalid Mllama mobile tile embeddings");
+                        }
+                    }
+                    for (int il = 0; il < hparams.n_layer; ++il) {
+                        const auto & l = model.layers[il];
+                        const bool gated = n_tiles > 1 && il >= hparams.n_layer - hparams.n_global_layers;
+                        if (!shape(l.q_w, d, d) || !shape(l.k_w, d, d) || !shape(l.v_w, d, d) || !shape(l.o_w, d, d) ||
+                            !shape(l.ln_1_w, d) || !shape(l.ln_1_b, d) || !shape(l.ln_2_w, d) || !shape(l.ln_2_b, d) ||
+                            !shape(l.ff_up_w, d, hparams.n_ff) || !shape(l.ff_down_w, hparams.n_ff, d) ||
+                            !shape(l.ff_up_b, hparams.n_ff) || !shape(l.ff_down_b, d) ||
+                            (gated ? !shape(l.ls_1_w, 1) || !shape(l.ls_2_w, 1) : l.ls_1_w || l.ls_2_w)) {
+                            throw std::runtime_error(mtmd_format("invalid Mllama vision layer %d", il));
+                        }
+                    }
+                    model.mm_0_w = get_tensor(mtmd_format(TN_LLAVA_PROJ, 0, "weight"));
+                    model.mm_0_b = get_tensor(mtmd_format(TN_LLAVA_PROJ, 0, "bias"));
+                    if (!shape(model.mm_0_w, d * (1 + (int64_t) hparams.feature_layers.size()), hparams.projection_dim) ||
+                        !shape(model.mm_0_b, hparams.projection_dim)) {
+                        throw std::runtime_error("invalid Mllama projector");
+                    }
+                } break;
             case PROJECTOR_TYPE_LLAMA4:
                 {
                     model.mm_model_proj    = get_tensor(mtmd_format(TN_MM_PROJECTOR, "weight"));
@@ -5191,6 +5278,9 @@ int mtmd_model::n_output_tokens(const mtmd_image_f32 * img, bool is_video) const
                 int y_patch = img->ny() / (params.patch_size * params.n_merge);
                 n_patches = x_patch * y_patch;
             } break;
+        case PROJECTOR_TYPE_MLLAMA:
+            n_patches += hparams.preproc_max_tiles; // CLS per tile
+            break;
         case PROJECTOR_TYPE_GEMMA3:
         case PROJECTOR_TYPE_GEMMA4V:
         case PROJECTOR_TYPE_GEMMA4UV:
@@ -5553,6 +5643,7 @@ int mtmd_model::n_mmproj_embd() const {
         case PROJECTOR_TYPE_YOUTUVL:
             return mm_1_b->ne[0];
         case PROJECTOR_TYPE_SENSENOVA_U1:
+        case PROJECTOR_TYPE_MLLAMA:
             return hparams.projection_dim;
         case PROJECTOR_TYPE_QWEN3VL:
             // main path + deepstack paths

@@ -10,6 +10,7 @@
 #include "llama.h"
 #include "llama-cpp.h"
 #include "../src/llama-ext.h"
+#include "hash/hash.h"
 
 // fix problem with std::min and std::max
 #if defined(_WIN32)
@@ -275,6 +276,7 @@ enum mtmd_pos_type {
     MTMD_POS_TYPE_HUNYUANVL, // HunyuanVL mrope + BOI/EOI/newline layout with XD-RoPE dim-3
     MTMD_POS_TYPE_SENSENOVA_U1, // U1 uses zero-based H/W and one temporal position per image
     MTMD_POS_TYPE_CANVAS,    // MiniCPM-V 4.7: overview + slices in one chunk, sharing one 2D canvas (see mtmd_image_tokens::canvas_tile_grid)
+    MTMD_POS_TYPE_CROSS_ATTN, // one decoder token for all image tiles
     MTMD_POS_TYPE_COUNT,     // for validation
 };
 
@@ -462,6 +464,10 @@ struct mtmd_input_chunk {
     mtmd_image_tokens_ptr tokens_image;
     mtmd_audio_tokens_ptr tokens_audio;
 
+    size_t n_output_tokens() const {
+        return type == MTMD_INPUT_CHUNK_TYPE_IMAGE ? tokens_image->n_tokens() : mtmd_input_chunk_get_n_tokens(this);
+    }
+
     bool can_batch_with(const mtmd_input_chunk & other) const {
         if (type != other.type) {
             return false;
@@ -565,14 +571,14 @@ struct mtmd_batch {
             if (entry == chunk) {
                 return offset;
             }
-            offset += mtmd_input_chunk_get_n_tokens(entry);
+            offset += entry->n_output_tokens();
         }
         return -1;
     }
     int32_t n_tokens() const {
         int32_t n = 0;
         for (const auto * chunk : entries) {
-            n += mtmd_input_chunk_get_n_tokens(chunk);
+            n += chunk->n_output_tokens();
         }
         return n;
     }
@@ -867,7 +873,7 @@ struct mtmd_context {
     const int n_embd_text = -1; // -1 means llm context not provided, skip checking this
     const llama_vocab * vocab = nullptr; // can be nullptr if text_model is not provided
     const llama_model * text_model = nullptr; // for the token embeddings of mtmd_audio_stream
-    mtmd_pos_type pos_type;
+    mtmd_pos_type pos_type = MTMD_POS_TYPE_NORMAL;
 
     // these are not token, but strings used to mark the beginning and end of image/audio embeddings
     std::string img_beg;
@@ -1076,6 +1082,11 @@ struct mtmd_context {
         projector_type proj = ctx_v->model.proj_type;
 
         switch (proj) {
+            case PROJECTOR_TYPE_MLLAMA:
+                {
+                    pos_type = MTMD_POS_TYPE_CROSS_ATTN;
+                    image_preproc = std::make_unique<mtmd_image_preprocessor_mllama>(models.v.get());
+                } break;
             case PROJECTOR_TYPE_MLP:
             case PROJECTOR_TYPE_MLP_NORM:
             case PROJECTOR_TYPE_LDP:
@@ -1935,6 +1946,16 @@ struct mtmd_tokenizer {
         }
 
         auto merged_bitmaps = mtmd_group_mergeable_bitmaps(parts, n_merge_frames);
+        if (ctx->pos_type == MTMD_POS_TYPE_CROSS_ATTN && !merged_bitmaps.empty()) {
+            if (merged_bitmaps.size() > 1) {
+                LOG_ERR("%s: Mllama supports a single image per prompt\n", __func__);
+                return 2;
+            }
+            if (!vocab) {
+                LOG_ERR("%s: Mllama needs a vocabulary for the image token\n", __func__);
+                return 2;
+            }
+        }
 
         size_t i_bm = 0;
         for (const auto & p : parts) {
@@ -1990,6 +2011,17 @@ struct mtmd_tokenizer {
             if (add_special && llama_vocab_get_add_eos(vocab)) {
                 // if last chunk is text, we add EOS token to it
                 add_text({llama_vocab_eos(vocab)});
+            }
+
+            if (ctx->pos_type == MTMD_POS_TYPE_CROSS_ATTN && n_images_added > 0) {
+                // Tokens before the marker also attend to the image. Cache the prefix and image together.
+                if (cur.entries.front().type == MTMD_INPUT_CHUNK_TYPE_TEXT) {
+                    cur.entries[1].tokens_text = std::move(cur.entries.front().tokens_text);
+                    cur.entries.erase(cur.entries.begin());
+                }
+                auto & chunk = cur.entries.front();
+                chunk.tokens_text.push_back(llama_vocab_n_tokens(vocab));
+                chunk.tokens_image->id += ":" + hash_sha256_hex(chunk.tokens_text.data(), chunk.tokens_text.size() * sizeof(llama_token));
             }
         }
 
@@ -2229,7 +2261,10 @@ struct mtmd_tokenizer {
                 // [QWEN_VIDEO] improve this in the future
                 image_tokens->n_temporal_merge = ctx->ctx_v->model.n_temporal_merge();
 
-                if (mtmd_decode_use_mrope(ctx)) {
+                if (ctx->pos_type == MTMD_POS_TYPE_CROSS_ATTN) {
+                    image_tokens->ny = ctx->ctx_v->model.hparams.preproc_max_tiles;
+                    image_tokens->nx = n_tokens / image_tokens->ny;
+                } else if (mtmd_decode_use_mrope(ctx)) {
                     // for Qwen2VL, we need this information for M-RoPE decoding positions
                     image_tokens->nx = ctx->ctx_v->model.n_output_tokens_x(&preproc_out.entries[0], is_video);
                     image_tokens->ny = ctx->ctx_v->model.n_output_tokens_y(&preproc_out.entries[0], is_video);
@@ -2976,7 +3011,7 @@ int32_t mtmd_batch_transfer_output(mtmd_batch * batch, const mtmd_input_chunk * 
     const int32_t start = batch->output_offset(chunk);
     if (start < 0 || !dst || offset < 0 || n_tokens <= 0 ||
             (int64_t) start + offset + n_tokens > INT32_MAX || (int64_t) pos + offset + n_tokens - 1 > INT32_MAX ||
-            (size_t) offset + n_tokens > mtmd_input_chunk_get_n_tokens(chunk)) {
+            (size_t) offset + n_tokens > chunk->n_output_tokens()) {
         return -1;
     }
 
@@ -4951,7 +4986,7 @@ int32_t mtmd_batch_add_chunk(mtmd_batch * batch, const mtmd_input_chunk * chunk)
         return 2; // "batch too large" error code
     }
 
-    int32_t new_n_tokens = batch->n_tokens() + (int32_t)mtmd_input_chunk_get_n_tokens(chunk);
+    int32_t new_n_tokens = batch->n_tokens() + (int32_t)chunk->n_output_tokens();
     if (new_n_tokens > batch->ctx->batch_max_tokens) {
         return 2; // "batch too large" error code
     }
@@ -5015,7 +5050,7 @@ static int32_t mtmd_batch_encode_impl(mtmd_batch * batch) {
     }
 
     LOG_DBG("%s: encoding batch with %zu entries and total %zu tokens\n",
-            __func__, batch->entries.size(), mtmd_input_chunk_get_n_tokens(batch_chunk.get()));
+            __func__, batch->entries.size(), batch_chunk->n_output_tokens());
     int32_t res = mtmd_encode_chunk_impl(
         batch->ctx,
         batch_chunk.get(),
@@ -5043,7 +5078,7 @@ float * mtmd_batch_get_output_embd(mtmd_batch * batch, const mtmd_input_chunk * 
     }
     float * data = batch->output.data();
     const size_t width = batch->ctx->n_embd_out();
-    return (offset + mtmd_input_chunk_get_n_tokens(chunk))*width <= batch->output.host.size() ? data + offset*width : nullptr;
+    return (offset + chunk->n_output_tokens())*width <= batch->output.host.size() ? data + offset*width : nullptr;
 }
 
 bool mtmd_decode_use_non_causal(const mtmd_context * ctx, const mtmd_input_chunk * chunk) {
@@ -5280,8 +5315,12 @@ enum mtmd_input_chunk_type mtmd_input_chunk_get_type(const mtmd_input_chunk * ch
     return chunk->type;
 }
 
+bool mtmd_input_chunk_is_cross_attn(const mtmd_input_chunk * chunk) {
+    return chunk->type == MTMD_INPUT_CHUNK_TYPE_IMAGE && chunk->tokens_image->pos == MTMD_POS_TYPE_CROSS_ATTN;
+}
+
 const llama_token * mtmd_input_chunk_get_tokens_text(const mtmd_input_chunk * chunk, size_t * n_tokens_output) {
-    if (chunk->type == MTMD_INPUT_CHUNK_TYPE_TEXT) {
+    if (chunk->type == MTMD_INPUT_CHUNK_TYPE_TEXT || mtmd_input_chunk_is_cross_attn(chunk)) {
         *n_tokens_output = chunk->tokens_text.size();
         return chunk->tokens_text.data();
     }
@@ -5297,7 +5336,7 @@ const mtmd_image_tokens * mtmd_input_chunk_get_tokens_image(const mtmd_input_chu
 }
 
 size_t mtmd_input_chunk_get_n_tokens(const mtmd_input_chunk * chunk) {
-    if (chunk->type == MTMD_INPUT_CHUNK_TYPE_TEXT) {
+    if (chunk->type == MTMD_INPUT_CHUNK_TYPE_TEXT || mtmd_input_chunk_is_cross_attn(chunk)) {
         return chunk->tokens_text.size();
     } else if (chunk->type == MTMD_INPUT_CHUNK_TYPE_IMAGE) {
         return mtmd_image_tokens_get_n_tokens(chunk->tokens_image.get());
@@ -5309,7 +5348,7 @@ size_t mtmd_input_chunk_get_n_tokens(const mtmd_input_chunk * chunk) {
 }
 
 llama_pos mtmd_input_chunk_get_n_pos(const mtmd_input_chunk * chunk) {
-    if (chunk->type == MTMD_INPUT_CHUNK_TYPE_TEXT) {
+    if (chunk->type == MTMD_INPUT_CHUNK_TYPE_TEXT || mtmd_input_chunk_is_cross_attn(chunk)) {
         return chunk->tokens_text.size();
     } else if (chunk->type == MTMD_INPUT_CHUNK_TYPE_IMAGE) {
         return mtmd_image_tokens_get_n_pos(chunk->tokens_image.get());
@@ -5413,6 +5452,18 @@ mtmd_input_chunk * mtmd_input_chunk_load(const char * buf, size_t len) {
 
 size_t mtmd_image_tokens_get_n_tokens(const mtmd_image_tokens * image_tokens) {
     return image_tokens->n_tokens();
+}
+
+size_t mtmd_image_tokens_get_n_valid_tokens(const mtmd_image_tokens * image_tokens) {
+    if (image_tokens->pos != MTMD_POS_TYPE_CROSS_ATTN) {
+        return image_tokens->n_tokens();
+    }
+    if (image_tokens->batch_f32.entries.size() != 1) {
+        return 0;
+    }
+    const auto & grid = image_tokens->batch_f32.entries.front().anyres;
+    const int64_t n_tiles = (int64_t) grid.grid_x * grid.grid_y;
+    return grid.is_tiled() && n_tiles <= image_tokens->ny ? (size_t) n_tiles * image_tokens->nx : 0;
 }
 
 size_t mtmd_image_tokens_get_nx(const mtmd_image_tokens * image_tokens) {
@@ -5546,6 +5597,10 @@ static mtmd_decoder_pos mtmd_canvas_decoder_pos(const mtmd_image_tokens * image_
 mtmd_decoder_pos mtmd_image_tokens_get_decoder_pos(const mtmd_image_tokens * image_tokens, llama_pos pos_0, size_t i) {
     mtmd_decoder_pos pos;
     switch (image_tokens->pos) {
+        case MTMD_POS_TYPE_CROSS_ATTN:
+            {
+                pos.t = pos.x = pos.y = pos.z = pos_0;
+            } break;
         case MTMD_POS_TYPE_MROPE:
             {
                 pos.t = pos_0;
@@ -5619,6 +5674,7 @@ llama_pos mtmd_image_tokens_get_n_pos(const mtmd_image_tokens * image_tokens) {
             return std::max(image_tokens->nx, image_tokens->ny);
         case MTMD_POS_TYPE_NORMAL:
             return image_tokens->n_tokens();
+        case MTMD_POS_TYPE_CROSS_ATTN:
         case MTMD_POS_TYPE_SENSENOVA_U1:
             return 1;
         case MTMD_POS_TYPE_HUNYUANVL:

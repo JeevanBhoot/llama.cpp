@@ -197,6 +197,7 @@ class Keys:
     class Attention:
         HEAD_COUNT                   = "{arch}.attention.head_count"
         HEAD_COUNT_KV                = "{arch}.attention.head_count_kv"
+        CROSS_ATTENTION_LAYERS       = "{arch}.attention.cross_attention_layers"
         MAX_ALIBI_BIAS               = "{arch}.attention.max_alibi_bias"
         CLAMP_KQV                    = "{arch}.attention.clamp_kqv"
         KEY_LENGTH                   = "{arch}.attention.key_length"
@@ -489,6 +490,7 @@ class Keys:
         FEED_FORWARD_LENGTH   = "clip.vision.feed_forward_length"
         PROJECTION_DIM        = "clip.vision.projection_dim"
         BLOCK_COUNT           = "clip.vision.block_count"
+        NUM_GLOBAL_LAYERS     = "clip.vision.num_global_layers"
         IMAGE_MEAN            = "clip.vision.image_mean"
         IMAGE_STD             = "clip.vision.image_std"
         MAX_SLICE_NUMS        = "clip.vision.max_slice_nums"
@@ -623,6 +625,7 @@ class GGUFType:
 class MODEL_ARCH(IntEnum):
     MMPROJ           = auto() # dummy arch for mmproj
     LLAMA            = auto()
+    MLLAMA           = auto()
     LLAMA4           = auto()
     DECI             = auto()
     FALCON           = auto()
@@ -1203,6 +1206,9 @@ class MODEL_TENSOR(IntEnum):
     V_ENC_EMBD_NORM      = auto()
     V_ENC_EMBD_PATCH_NORM = auto() # allow multiple norms in the same embd, e.g. for gemma4u
     V_ENC_EMBD_CLS_POS   = auto()
+    V_TILE_PRE           = auto()
+    V_TILE_POST          = auto()
+    V_TILE_POS           = auto()
     V_ENC_EMBD_POS       = auto()
     V_ENC_ROPE_FREQS     = auto()
     V_ENC_INPUT_NORM     = auto()
@@ -1671,6 +1677,7 @@ class MODEL_TENSOR(IntEnum):
 MODEL_ARCH_NAMES: dict[MODEL_ARCH, str] = {
     MODEL_ARCH.MMPROJ:           "clip", # dummy arch for mmproj files (tools/mtmd)
     MODEL_ARCH.LLAMA:            "llama",
+    MODEL_ARCH.MLLAMA:           "mllama",
     MODEL_ARCH.LLAMA4:           "llama4",
     MODEL_ARCH.DECI:             "deci",
     MODEL_ARCH.FALCON:           "falcon",
@@ -2247,6 +2254,9 @@ TENSOR_NAMES: dict[MODEL_TENSOR, str] = {
     MODEL_TENSOR.V_ENC_EMBD_NORM:           "v.norm_embd",
     MODEL_TENSOR.V_ENC_EMBD_PATCH_NORM:     "v.patch_norm.{bid}",
     MODEL_TENSOR.V_ENC_EMBD_CLS_POS:        "v.class_position_embd",
+    MODEL_TENSOR.V_TILE_PRE:                "v.tile_pre",
+    MODEL_TENSOR.V_TILE_POST:               "v.tile_post",
+    MODEL_TENSOR.V_TILE_POS:                "v.tile_position_embd",
     MODEL_TENSOR.V_ENC_EMBD_POS:            "v.position_embd",
     MODEL_TENSOR.V_ENC_ROPE_FREQS:          "v.rope_freqs",
     MODEL_TENSOR.V_ENC_ATTN_QKV:            "v.blk.{bid}.attn_qkv",
@@ -2715,6 +2725,9 @@ MODEL_TENSORS: dict[MODEL_ARCH, list[MODEL_TENSOR]] = {
         MODEL_TENSOR.V_ENC_EMBD_NORM,
         MODEL_TENSOR.V_ENC_EMBD_PATCH_NORM,
         MODEL_TENSOR.V_ENC_EMBD_CLS_POS,
+        MODEL_TENSOR.V_TILE_PRE,
+        MODEL_TENSOR.V_TILE_POST,
+        MODEL_TENSOR.V_TILE_POS,
         MODEL_TENSOR.V_ENC_EMBD_POS,
         MODEL_TENSOR.V_ENC_ROPE_FREQS,
         MODEL_TENSOR.V_ENC_EMBD_IMGNL,
@@ -3123,6 +3136,25 @@ MODEL_TENSORS: dict[MODEL_ARCH, list[MODEL_TENSOR]] = {
         MODEL_TENSOR.FFN_GATE_EXP,
         MODEL_TENSOR.FFN_DOWN_EXP,
         MODEL_TENSOR.FFN_UP_EXP,
+    ],
+    MODEL_ARCH.MLLAMA: [
+        MODEL_TENSOR.TOKEN_EMBD,
+        MODEL_TENSOR.OUTPUT_NORM,
+        MODEL_TENSOR.OUTPUT,
+        MODEL_TENSOR.ROPE_FREQS,
+        MODEL_TENSOR.ATTN_NORM,
+        MODEL_TENSOR.ATTN_Q,
+        MODEL_TENSOR.ATTN_K,
+        MODEL_TENSOR.ATTN_V,
+        MODEL_TENSOR.ATTN_Q_NORM,
+        MODEL_TENSOR.ATTN_K_NORM,
+        MODEL_TENSOR.ATTN_OUT,
+        MODEL_TENSOR.ATTN_GATE,
+        MODEL_TENSOR.FFN_GATE_INP,
+        MODEL_TENSOR.FFN_NORM,
+        MODEL_TENSOR.FFN_GATE,
+        MODEL_TENSOR.FFN_DOWN,
+        MODEL_TENSOR.FFN_UP,
     ],
     MODEL_ARCH.LLAMA4: [
         MODEL_TENSOR.TOKEN_EMBD,
@@ -7996,6 +8028,7 @@ class VisionProjectorType:
     PHI4 = "phi4"
     IDEFICS3 = "idefics3"
     PIXTRAL = "pixtral"
+    MLLAMA = "mllama"
     LLAMA4 = "llama4"
     QWEN2VL = "qwen2vl_merger"
     QWEN25VL = "qwen2.5vl_merger"

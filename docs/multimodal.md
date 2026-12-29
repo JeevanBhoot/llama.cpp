@@ -7,6 +7,8 @@ llama.cpp supports multimodal input via `libmtmd`. Currently, there are 2 tools 
 
 Currently, we support **image**, **audio** and **video** input.
 
+For Llama 3.2 Vision, see [Mllama conversion and inference](mllama.md).
+
 To enable it, you can use one of the 2 methods below:
 
 - Use `-hf` option with a supported model (see a list of pre-quantized model below)

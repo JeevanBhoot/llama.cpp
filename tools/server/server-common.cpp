@@ -941,6 +941,10 @@ bool server_tokens::validate(const struct llama_context * ctx) const {
                 if (n_tokens == 0 || n_pos <= 0 || n_tokens > tokens.size() - i) {
                     return false;
                 }
+                // The server needs a final text token to request logits after decoding the image.
+                if (mtmd_input_chunk_is_cross_attn(chunk.get()) && i + n_tokens == tokens.size()) {
+                    return false;
+                }
                 for (size_t j = i; j < i + n_tokens; ++j) {
                     if (tokens[j] != LLAMA_TOKEN_NULL) {
                         return false;

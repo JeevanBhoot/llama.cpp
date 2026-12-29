@@ -339,7 +339,10 @@ static gguf_context_ptr get_gguf_ctx(const llm_arch arch, const bool moe, const 
     uint32_t n_head  = 2;
     uint32_t n_ff    = 384;
     uint32_t n_layer = 2;
-    if (arch == LLM_ARCH_LLAMA4) {
+    if (arch == LLM_ARCH_MLLAMA) {
+        n_layer = 3;
+        ms.add_kv(LLM_KV_ATTENTION_CROSS_ATTENTION_LAYERS, std::vector<uint32_t>{1});
+    } else if (arch == LLM_ARCH_LLAMA4) {
         n_layer = 4; // hparams.n_no_rope_layer_step is hard-coded to 4
     } else if (arch == LLM_ARCH_MAION_CODER) {
         n_head = 4;
@@ -1160,7 +1163,7 @@ static std::vector<float> get_logits(
 // returns the llama_process() error code
 static int32_t get_logits_mixed(
         llama_model * model, llama_context * lctx, const std::vector<llama_token> & tokens, const std::vector<float> & embd, bool mixed,
-        std::vector<float> & ret, ggml_backend_dev_t dev = nullptr) {
+        std::vector<float> & ret, ggml_backend_dev_t dev = nullptr, bool cross_attn = false) {
     const uint32_t n_vocab  = llama_vocab_n_tokens(llama_model_get_vocab(model));
     const uint32_t n_embd   = llama_model_n_embd_inp(model);
     const uint32_t n_tokens = tokens.size();
@@ -1172,6 +1175,10 @@ static int32_t get_logits_mixed(
         : std::vector<uint32_t>{0, i_embd_0, i_embd_1, n_tokens};
 
     llama_memory_clear(llama_get_memory(lctx), true);
+    if (cross_attn) {
+        // Compare a single prefill with cache reuse across the image marker.
+        GGML_ASSERT(llama_set_cross_attention(lctx, 0, i_embd_0, {embd.data(), i_embd_0, n_embd}, i_embd_0/2));
+    }
     llama_batch_ext_ptr batch(llama_batch_ext_init(lctx));
 
     ret.clear();
@@ -1754,8 +1761,8 @@ static int test_backends(const std::string & arch_filter, const size_t seed, con
                             std::vector<float> logits_mixed;
                             std::vector<float> logits_chunks;
                             if (llama_arch_supports_mixed_batch(arch)) {
-                                if (get_logits_mixed(model_and_ctx_dev.first.get(), lctx_dev, tokens, embd_mixed, false, logits_chunks) != 0 ||
-                                    get_logits_mixed(model_and_ctx_dev.first.get(), lctx_dev, tokens, embd_mixed, true,  logits_mixed)  != 0) {
+                                if (get_logits_mixed(model_and_ctx_dev.first.get(), lctx_dev, tokens, embd_mixed, false, logits_chunks, nullptr, arch == LLM_ARCH_MLLAMA) != 0 ||
+                                    get_logits_mixed(model_and_ctx_dev.first.get(), lctx_dev, tokens, embd_mixed, true,  logits_mixed,  nullptr, arch == LLM_ARCH_MLLAMA) != 0) {
                                     throw std::runtime_error("failed to decode mixed batch");
                                 }
                                 double nmse_mixed = nmse(logits_chunks, logits_mixed);

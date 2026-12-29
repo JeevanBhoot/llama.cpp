@@ -223,6 +223,10 @@ mtmd_image_f32_batch mtmd_subcontext::get_dummy_batch() const {
     mtmd_image_f32 img;
     if (model.modality == MTMD_MODALITY_VISION) {
         mtmd_image_size size = {hparams.warmup_image_size, hparams.warmup_image_size};
+        if (model.proj_type == PROJECTOR_TYPE_MLLAMA) {
+            size.height *= hparams.preproc_max_tiles;
+            img.anyres = {1, hparams.preproc_max_tiles, size.width, size.height};
+        }
         if (model.proj_type == PROJECTOR_TYPE_GRANITE4_VISION) {
             // the overview and the tiles are stacked on the Y axis, use the grid with the most tiles
             const int tile_size = hparams.image_size;
@@ -2821,6 +2825,41 @@ bool mtmd_subcontext::encode(mtmd_subctx_encode_params * params) {
                 }
 
                 set_input_f32("hunyuanvl_pos_embd", dst);
+            } break;
+        case PROJECTOR_TYPE_MLLAMA:
+            {
+                const int n_tiles = hparams.preproc_max_tiles;
+                if (n_tiles == 1) {
+                    break;
+                }
+                const auto & grid = imgs.entries.front().anyres;
+                const auto & candidates = hparams.image_res_candidates;
+                const auto it = std::find_if(candidates.begin(), candidates.end(), [&](const mtmd_image_size & size) {
+                    return size.width / hparams.image_size == grid.grid_x && size.height / hparams.image_size == grid.grid_y;
+                });
+                if (it == candidates.end()) {
+                    LOG_ERR("%s: invalid Mllama tile grid\n", __func__);
+                    return false;
+                }
+                std::vector<int32_t> id = {int32_t(it - candidates.begin()) + 1};
+                set_input_i32("aspect_ratio_id", id);
+
+                // Transformers masks a pair only when both the query and key are padding.
+                const int n_valid = grid.grid_x * grid.grid_y;
+                const int n_patch = num_patches / n_tiles + 1;
+                const int stride = GGML_PAD(n_patch, mtmd_graph_mllama::tile_alignment);
+                const int len = n_tiles * stride;
+                std::vector<float> mask((size_t) len * len, 0.0f);
+                for (int q = 0; q < len; ++q) {
+                    if (q / stride < n_valid && q % stride < n_patch) {
+                        continue;
+                    }
+                    float * row = mask.data() + (size_t) q * len;
+                    for (int t = 0; t < n_tiles; ++t) {
+                        std::fill(row + t * stride + (t < n_valid ? n_patch : 0), row + (t + 1) * stride, -INFINITY);
+                    }
+                }
+                set_input_attn_mask(mask);
             } break;
         case PROJECTOR_TYPE_LLAMA4:
             {

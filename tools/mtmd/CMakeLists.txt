@@ -66,6 +66,7 @@ add_library(mtmd
             models/muse-spark-audio.cpp
             models/vibevoice-asr.cpp
             models/llama4.cpp
+            models/mllama.cpp
             models/llava.cpp
             models/minicpmv.cpp
             models/paddleocr.cpp

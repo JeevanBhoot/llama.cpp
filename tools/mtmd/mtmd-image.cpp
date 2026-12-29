@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 #include <vector>
 
 void mtmd_image_preproc_out::append(const mtmd_hparams & hparams, const mtmd_image_u8 & img, bool normalized) {
@@ -2121,6 +2122,135 @@ mtmd_image_preproc_out mtmd_image_preprocessor_youtuvl::preprocess(const mtmd_im
 
     mtmd_image_preproc_out output;
     output.append(hparams, resized, true);
+    return output;
+}
+
+// Llama-Mobile uses Catmull-Rom for upsampling and Mitchell-Netravali for downsampling.
+static void mllama_resize_mobile(const mtmd_image_u8 & img, mtmd_image_u8 & tile) {
+    if (img.is_placeholder()) {
+        return;
+    }
+    const auto [w, h] = img.get_size();
+    const int side = tile.get_size().width;
+    const float scale = (float) side / std::max(w, h);
+    const int rw = std::clamp((int) (w * scale), 1, side);
+    const int rh = std::clamp((int) (h * scale), 1, side);
+
+    struct tap { int index; float weight; };
+    auto filters = [](int in, int out) {
+        const float ratio = (float) out / in;
+        const float step  = (float) in / out;
+        const float radius = 2 * std::max(1.0f, step);
+        const int gcd = std::gcd(in, out);
+        const int period = out / gcd;
+        std::vector<std::vector<tap>> result(out);
+        for (int i = 0; i < out; ++i) {
+            const float pos = (i % period) + 0.5f;
+            const float src = pos * step;
+            const int offset = (i / period) * (in / gcd);
+            double sum = 0;
+            for (int j = (int) std::floor(src - radius); j < src + radius; ++j) {
+                const float x = ratio < 1 ? std::abs(pos - (j + 0.5f) * ratio) : std::abs(src - (j + 0.5f));
+                if (x >= 2) {
+                    continue;
+                }
+                float weight;
+                if (ratio < 1) {
+                    weight = (x < 1 ? 16 + x*x*(21*x - 36) : 32 + x*(-60 + x*(36 - 7*x))) / 18 * ratio;
+                } else {
+                    weight = x < 1 ? 1 - x*x*(2.5f - 1.5f*x) : 2 - x*(4 + x*(0.5f*x - 2.5f));
+                }
+                result[i].push_back({std::clamp(offset + j, 0, in - 1), weight});
+                sum += weight;
+            }
+            for (auto & t : result[i]) {
+                t.weight /= sum;
+            }
+        }
+        return result;
+    };
+
+    const auto cols = filters(w, rw);
+    const auto rows = filters(h, rh);
+    std::vector<std::array<float, 3>> tmp((size_t) rw * h);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < rw; ++x) {
+            auto & rgb = tmp[(size_t) y * rw + x];
+            for (const auto & t : cols[x]) {
+                const auto pixel = img.get_pixel(t.index, y);
+                for (int c = 0; c < 3; ++c) {
+                    rgb[c] += pixel[c] * t.weight;
+                }
+            }
+        }
+    }
+    for (int y = 0; y < rh; ++y) {
+        for (int x = 0; x < rw; ++x) {
+            std::array<uint8_t, 3> rgb;
+            for (int c = 0; c < 3; ++c) {
+                float v = 0;
+                for (const auto & t : rows[y]) {
+                    v += tmp[(size_t) t.index * rw + x][c] * t.weight;
+                }
+                rgb[c] = (uint8_t) std::clamp(v + 0.5f, 0.0f, 255.0f);
+            }
+            tile.set_pixel(x, y, rgb);
+        }
+    }
+}
+
+mtmd_image_preproc_out mtmd_image_preprocessor_mllama::preprocess(const mtmd_image_u8 & img) const {
+    const auto [w, h] = img.get_size();
+    const int side = hparams.image_size;
+    const int max_tiles = hparams.preproc_max_tiles;
+    mtmd_image_size canvas = {side, side};
+    mtmd_image_u8 stacked;
+    if (max_tiles == 1) {
+        stacked.set_size(canvas, img.is_placeholder());
+        mllama_resize_mobile(img, stacked);
+    } else {
+        // Pick the smallest upscale or, if none fits, the largest downscale.
+        double best = 0;
+        for (const auto & size : hparams.image_res_candidates) {
+            const double scale = std::min((double) size.width / w, (double) size.height / h);
+            if ((best < 1 && scale > best) || (scale >= 1 && scale < best) ||
+                    (scale == best && size.area() < canvas.area())) {
+                canvas = size;
+                best = scale;
+            }
+        }
+        const int tw = std::clamp(w, side, canvas.width);
+        const int th = std::clamp(h, side, canvas.height);
+        const double sx = (double) tw / w;
+        const double sy = (double) th / h;
+        const int rw = sx < sy ? tw : std::clamp((int) (w * sy), 1, tw);
+        const int rh = sx < sy ? std::clamp((int) (h * sx), 1, th) : th;
+        mtmd_image_u8 resized;
+        // Pillow rounds each pass and sometimes reduces the height first.
+        if (h > rh && h - rh > 2LL * (w - rw)) {
+            mtmd_image_u8 tmp;
+            img_tool::resize(img, tmp, {w, rh}, RESIZE_ALGO_BILINEAR, PAD_NONE);
+            img_tool::resize(tmp, resized, {rw, rh}, RESIZE_ALGO_BILINEAR, PAD_NONE);
+        } else {
+            img_tool::resize(img, resized, {rw, rh}, RESIZE_ALGO_BILINEAR, PAD_NONE);
+        }
+        const int cols = canvas.width / side;
+        stacked.set_size({side, canvas.height * cols}, img.is_placeholder());
+        if (!img.is_placeholder()) {
+            for (int y = 0; y < rh; ++y) {
+                for (int x = 0; x < rw; ++x) {
+                    const int tile = (y / side) * cols + x / side;
+                    stacked.set_pixel(x % side, tile * side + y % side, resized.get_pixel(x, y));
+                }
+            }
+        }
+    }
+    mtmd_image_preproc_out output;
+    output.append(hparams, stacked);
+    auto & entry = output.entries.back();
+    // Pad the canvas before normalization, but append empty tiles after it.
+    entry.set_size({side, side * max_tiles}, img.is_placeholder(), false);
+    entry.anyres = {canvas.width / side, canvas.height / side, w, h};
     return output;
 }
 

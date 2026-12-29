@@ -265,8 +265,11 @@ MTMD_API void                     mtmd_input_chunks_free(mtmd_input_chunks * chu
 // the instance will be constructed via mtmd_tokenize()
 // it will be freed along with mtmd_input_chunks
 MTMD_API enum mtmd_input_chunk_type mtmd_input_chunk_get_type        (const mtmd_input_chunk * chunk);
+// Cross-attention chunks carry the decoder prefix through the image token in tokens_text.
+MTMD_API bool                       mtmd_input_chunk_is_cross_attn   (const mtmd_input_chunk * chunk);
 MTMD_API const llama_token *        mtmd_input_chunk_get_tokens_text (const mtmd_input_chunk * chunk, size_t * n_tokens_output);
 MTMD_API const mtmd_image_tokens *  mtmd_input_chunk_get_tokens_image(const mtmd_input_chunk * chunk);
+// Number of decoder tokens in this chunk.
 MTMD_API size_t                     mtmd_input_chunk_get_n_tokens    (const mtmd_input_chunk * chunk);
 // returns nullptr for ID on text chunk
 MTMD_API const char *               mtmd_input_chunk_get_id          (const mtmd_input_chunk * chunk);
@@ -296,9 +299,11 @@ MTMD_API mtmd_input_chunk * mtmd_input_chunk_load(const char * buf, size_t len);
 //
 // the instance will be constructed via mtmd_tokenize()
 // it will be freed along with mtmd_input_chunk
-MTMD_API size_t       mtmd_image_tokens_get_n_tokens(const mtmd_image_tokens * image_tokens); // TODO: deprecate
+// Number of projected rows, including any padded tiles.
+MTMD_API size_t       mtmd_image_tokens_get_n_tokens(const mtmd_image_tokens * image_tokens);
+MTMD_API size_t       mtmd_image_tokens_get_n_valid_tokens(const mtmd_image_tokens * image_tokens);
 MTMD_API const char * mtmd_image_tokens_get_id      (const mtmd_image_tokens * image_tokens); // TODO: deprecate
-// number of temporal positions (equals to max(t,h,w) for M-RoPE; equals to n_tokens otherwise)
+// Number of temporal positions occupied by the image alone.
 MTMD_API llama_pos    mtmd_image_tokens_get_n_pos   (const mtmd_image_tokens * image_tokens); // TODO: deprecate
 
 DEPRECATED(MTMD_API size_t mtmd_image_tokens_get_nx(const mtmd_image_tokens * image_tokens),
@@ -362,9 +367,8 @@ DEPRECATED(MTMD_API int32_t mtmd_encode(mtmd_context * ctx, const mtmd_image_tok
 MTMD_API int32_t mtmd_encode_chunk(mtmd_context * ctx,
                                    const mtmd_input_chunk * chunk);
 
-// get output embeddings from the last encode pass
-// the reading size (in bytes) is equal to:
-// llama_model_n_embd_inp(model) * mtmd_input_chunk_get_n_tokens(chunk) * sizeof(float)
+// Get output embeddings from the last encode pass. Each row has llama_model_n_embd_inp(model) floats.
+// For cross-attention use mtmd_image_tokens_get_n_tokens() for the row count, otherwise use mtmd_input_chunk_get_n_tokens().
 MTMD_API float * mtmd_get_output_embd(mtmd_context * ctx);
 
 
