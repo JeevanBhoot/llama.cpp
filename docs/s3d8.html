@@ -27,6 +27,39 @@ li::marker, a { color: var(--teal); }
 a { text-underline-offset: .17em; }
 strong, th { font-weight: 650; }
 code { font-size: .94em; }
+sub, sup { line-height: 0; }
+.byte { margin: 1.3em auto; max-width: 610px; }
+.fields { display: grid; grid-template-columns: 1.6fr 1fr 5fr 1fr; text-align: center; gap: 3px; }
+.fields span { background: #edf2f7; padding: .35em .14em; line-height: 1.3; font-size: .85em; }
+.fields span:nth-child(3) { color: var(--teal); background: #e0f2ee; }
+.fields code { display: block; font-size: 1.28em; font-weight: 600; }
+.fields span:nth-child(3) code { letter-spacing: .4em; text-indent: .4em; }
+.byte figcaption { margin-top: .55em; text-align: center; font-size: .92em; }
+.byte figcaption code { white-space: nowrap; }
+.bench { margin: 1em 0; }
+.bench th, .bench td { padding: .4em .35em; }
+.rate { white-space: nowrap; }
+.trade { margin: 1.1em 0 1em; font-size: 14px; }
+.trade svg { overflow: visible; }
+.trade .coords { margin: 0 1.5em 0 2.1em; }
+.trade .axis-y { margin-bottom: .5em; }
+.trade .axis-x { text-align: center; margin-top: 1.5em; }
+.trade .axis-y, .trade .axis-x { font-weight: 600; }
+.trade .coords svg { height: 170px; }
+.trade .grid { stroke: #dae3eb; stroke-width: 1; }
+.trade .tick { fill: #40526a; }
+.trade .point { fill: currentColor; font-weight: 625; }
+.trade .whisker { stroke: currentColor; stroke-width: 2.3; }
+.trade circle { stroke: white; stroke-width: 1.4; }
+#imatrix .equation { font-size: 1.14em; }
+.pair { display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: .8em 2.3em; }
+.pair > span { white-space: nowrap; }
+.frac { display: inline-grid; vertical-align: middle; line-height: 1.25; }
+.frac > span { padding: .1em .3em; }
+.frac > :first-child { border-bottom: 1px solid; }
+#imatrix .fit { margin: .9em auto; }
+.fit th, .fit td { padding-block: .36em; }
+.nowrap { white-space: nowrap; }
 .triples { white-space: nowrap; font-size: clamp(13px, 3.6vw, 20px); }
 figure, table { margin: 1.35em 0; }
 svg { display: block; width: 100%; height: auto; }
@@ -55,8 +88,15 @@ tbody th { font-weight: 450; }
     .bench th, .bench td { padding: .64em .17em; }
     .bench th:first-child { max-width: 20vw; }
     .scatter { width: 100%; }
+    .rate { display: block; font-weight: 450; }
+    .fields { font-size: .91em; }
+    .trade { font-size: clamp(11px, 3vw, 14px); }
+    .trade .coords svg { height: 182px; }
+    .pair { column-gap: 1.5em; }
+    #imatrix .equation { font-size: 1.04em; }
+    .fields span:first-child { white-space: nowrap; }
 }
-@page { size: A4; margin: 20mm 19mm; }
+@page { size: A4; margin: 18mm 18mm; }
 @media print {
     body { font-size: 11.5pt; line-height: 1.45; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
     main { width: 100%; }
@@ -64,6 +104,12 @@ tbody th { font-weight: 450; }
     article + article { border: 0; break-before: page; }
     a { color: inherit; text-decoration: none; }
     .scatter { max-width: 475px; }
+    .trade { font-size: 10pt; margin: .7em 0; }
+    .trade .coords svg { height: 142px; }
+    .bench { margin-block: .85em; }
+    .bench th, .bench td { padding-block: .28em; }
+    #results p, #imatrix p { margin-block: .62em; }
+    #results .bench { margin-block: .65em; }
 }
 </style>
 </head>
@@ -71,23 +117,30 @@ tbody th { font-weight: 450; }
 <main>
 <article id="format">
 <h1>S3D8 in llama.cpp</h1>
-<p><a href="https://arxiv.org/html/2608.21134v2#S3.SS4">Llama-Mobile</a> uses S3D8 to run vision-language models on phones. We ported S3D8 to llama.cpp and added a PTQ method that fits the weights using sample text. We tested the <strong>8B text decoder</strong> from Llama 3.2 11B Vision Instruct on an Apple M4 Pro.</p>
+<p><a href="https://arxiv.org/html/2608.21134v2#S3.SS4">Llama-Mobile</a> uses S3D8 to run vision-language models on phones. We ported the format to llama.cpp and developed a calibrated PTQ method for the <strong>8B text decoder</strong> of Llama 3.2 11B Vision Instruct.</p>
 
-<p><strong>S3D8 stores three weights in one byte.</strong> They share an input column and occupy three adjacent output rows. Five bits select one of 32 triples of magnitudes, called centroids. Three bits encode the signs. Each row has a BF16 scale.</p>
+<p>All tests ran <strong>on the Apple M4 Pro CPU</strong> in a <a href="https://support.apple.com/en-gb/108052">14-inch MacBook Pro (2024, Mac16,8)</a> with 8 performance cores, 4 efficiency cores and 24 GB of unified memory. The native Release build used NEON. Metal, BLAS and Accelerate were off.</p>
 
-<p>For example, the first byte in the query matrix selects <code>(13, 16, 21)</code>. The sign bits turn it into <code>(13, −16, −21)</code>.</p>
+<p><strong>S3D8 stores three weights in one byte.</strong> They share an input column and occupy adjacent output rows. Five bits select one of 32 triples of magnitudes (centroids) from the matrix’s codebook. Three bits encode the signs. Each row has its own BF16 scale.</p>
+
+<figure class="byte" aria-label="The first packed byte of the tuned query matrix, 0xF6, from most to least significant bit">
+<div class="fields">
+<span><code>1</code>S₂ ⊕ S₀</span><span><code>1</code>S₁</span><span><code>11011</code>Centroid 27</span><span><code>0</code>S₀</span>
+</div>
+<figcaption>A sign bit of 1 means negative. The leftmost bit records whether signs 0 and 2 differ. Here the lookup turns <code>(13, 16, 21)</code> into <code>(13, −16, −21)</code>.</figcaption>
+</figure>
 
 <ul>
-<li>We kept the original row order in GGUF to preserve the triplets. On Arm, <a href="https://graphcore-research.github.io/2026-08-24-llama-mobile/">TBL</a> looks up the signed weights. SDOT multiplies them by INT8 activations and sums in INT32 before we apply the scales. Both engines matched on all 50 projection tests after BF16 rounding.</li>
+<li>GGUF preserves the original row order so triplets stay intact. For each token, we quantize activations to INT8 using the BF16 scale <code>max|x| / 127</code>. Arm’s <a href="https://graphcore-research.github.io/2026-08-24-llama-mobile/">TBL</a> looks up signed weights. SDOT accumulates INT8 products in INT32 before we apply both scales.</li>
 <li>For long prompts, Llama-Mobile temporarily unpacks a full matrix. Each llama.cpp worker unpacks up to 6 KiB at a time and reuses those weights across up to 128 tokens.</li>
 </ul>
 
-<p>With the same QAT weights, llama.cpp generated <strong>37 tokens/s</strong> compared with <strong>19 tokens/s</strong> in the original engine.</p>
+<p>We tested 128-token prompts and 64 decode steps with eight CPU threads and repacking off. The engines matched on 50 isolated projection tests after BF16 rounding. With identical QAT weights, llama.cpp decoded <strong>1.99× as fast</strong> as Llama-Mobile.</p>
 <figure>
 <div class="legend"><span>llama-mobile-vlm</span><span>llama.cpp</span></div>
 <div class="bars">
 <svg viewBox="0 0 320 149" role="img" aria-label="pp128 in tokens per second, mobile and llama.cpp on identical weights" xmlns="http://www.w3.org/2000/svg">
-<text x="0.0" y="17.0" fill="#192841" font-size="16" font-weight="650" text-anchor="start">Prefill (tokens/s)</text>
+<text x="0.0" y="17.0" fill="#192841" font-size="16" font-weight="650" text-anchor="start">Prefill (tok/s)</text>
 <text x="0.0" y="51.0" fill="#192841" font-size="14" font-weight="650" text-anchor="start">QAT</text>
 <text x="0.0" y="70.0" fill="#007566" font-size="14" font-weight="650" text-anchor="start">1.53×</text>
 <rect x="60" y="35" width="128.45" height="16" rx="1.5" fill="#91a1b7"/>
@@ -102,7 +155,7 @@ tbody th { font-weight: 450; }
 <text x="264.4" y="134.0" fill="#192841" font-size="14" font-weight="650" text-anchor="start">184.81</text>
 </svg>
 <svg viewBox="0 0 320 149" role="img" aria-label="tg64 in tokens per second, mobile and llama.cpp on identical weights" xmlns="http://www.w3.org/2000/svg">
-<text x="0.0" y="17.0" fill="#192841" font-size="16" font-weight="650" text-anchor="start">Decode (tokens/s)</text>
+<text x="0.0" y="17.0" fill="#192841" font-size="16" font-weight="650" text-anchor="start">Decode (tok/s)</text>
 <text x="0.0" y="51.0" fill="#192841" font-size="14" font-weight="650" text-anchor="start">QAT</text>
 <text x="0.0" y="70.0" fill="#007566" font-size="14" font-weight="650" text-anchor="start">1.99×</text>
 <rect x="60" y="35" width="94.95" height="16" rx="1.5" fill="#91a1b7"/>
@@ -118,29 +171,89 @@ tbody th { font-weight: 450; }
 </svg>
 </div>
 </figure>
-<p>In a separate llama.cpp test, reusing unpacked weights raised prefill from 108 to 179 tokens/s. Decode speed barely changed.</p>
+<p>Reusing unpacked weights raised llama.cpp’s own prefill rate from 108 to 179 tok/s. Decode speed barely changed.</p>
 </article>
 
 <article id="results">
-<h2>WikiText-2 results</h2>
-<p>IQ2_S had the highest next-token accuracy (top-1) on the full test. S3D8 QAT trailed by 0.52 percentage points and decoded <strong>1.91× as fast</strong>. Lower perplexity (PPL) means the model assigned more probability to the correct tokens.</p>
+<h2>WikiText-2 on the M4 Pro CPU</h2>
+<p><strong>Top-1</strong> is the percentage of positions where the highest-probability token matched the actual next token. Lower perplexity (PPL) means higher probability on the correct tokens.</p>
 
-<p>We measured tokens/s on eight CPU threads with repacking off, using a 128-token prompt and 64 decode steps. Bits per weight exclude input embeddings.</p>
+<figure class="trade">
+<div class="axis-y">Top-1 accuracy (%)</div>
+<div class="coords">
+<svg role="img" aria-label="Full WikiText-2 test. IQ2_S and S3D8 QAT have similar accuracy. All S3D8 variants decode faster than IQ2_S. Bars show one standard deviation in decode speed." xmlns="http://www.w3.org/2000/svg">
+<line class="grid" x1="0" x2="100%" y1="87.96%" y2="87.96%"/>
+<text class="tick" text-anchor="end" x="0" dx="-.5em" y="87.96%" dy=".34em">42</text>
+<line class="grid" x1="0" x2="100%" y1="69.44%" y2="69.44%"/>
+<text class="tick" text-anchor="end" x="0" dx="-.5em" y="69.44%" dy=".34em">44</text>
+<line class="grid" x1="0" x2="100%" y1="50.93%" y2="50.93%"/>
+<text class="tick" text-anchor="end" x="0" dx="-.5em" y="50.93%" dy=".34em">46</text>
+<line class="grid" x1="0" x2="100%" y1="32.41%" y2="32.41%"/>
+<text class="tick" text-anchor="end" x="0" dx="-.5em" y="32.41%" dy=".34em">48</text>
+<line class="grid" x1="0" x2="100%" y1="13.89%" y2="13.89%"/>
+<text class="tick" text-anchor="end" x="0" dx="-.5em" y="13.89%" dy=".34em">50</text>
+<line class="grid" x1="7.69%" x2="7.69%" y1="0" y2="100%"/>
+<text class="tick" text-anchor="middle" x="7.69%" y="100%" dy="1.12em">20</text>
+<line class="grid" x1="26.92%" x2="26.92%" y1="0" y2="100%"/>
+<text class="tick" text-anchor="middle" x="26.92%" y="100%" dy="1.12em">25</text>
+<line class="grid" x1="46.15%" x2="46.15%" y1="0" y2="100%"/>
+<text class="tick" text-anchor="middle" x="46.15%" y="100%" dy="1.12em">30</text>
+<line class="grid" x1="65.38%" x2="65.38%" y1="0" y2="100%"/>
+<text class="tick" text-anchor="middle" x="65.38%" y="100%" dy="1.12em">35</text>
+<line class="grid" x1="84.62%" x2="84.62%" y1="0" y2="100%"/>
+<text class="tick" text-anchor="middle" x="84.62%" y="100%" dy="1.12em">40</text>
+<g class="point" color="#185bac">
+<title>IQ2_S · 50.22% top-1 · 20.32 ± 0.16 tok/s</title>
+<line class="whisker" x1="8.30%" x2="9.54%" y1="11.82%" y2="11.82%"/>
+<circle cx="8.92%" cy="11.82%" r="5"/>
+<text x="9.54%" y="11.82%" text-anchor="start" dx=".75em" dy="0.34em">IQ2_S</text>
+</g>
+<g class="point" color="#6b3ac0">
+<title>S3D8 QAT · 49.70% top-1 · 38.71 ± 1.32 tok/s</title>
+<line class="whisker" x1="74.56%" x2="84.75%" y1="16.64%" y2="16.64%"/>
+<circle cx="79.66%" cy="16.64%" r="5"/>
+<text x="74.56%" y="16.64%" text-anchor="end" dx="-.75em" dy="0.34em">S3D8 QAT</text>
+</g>
+<g class="point" color="#af490b">
+<title>S3D8 GPTQ* · 45.97% top-1 · 39.29 ± 0.88 tok/s</title>
+<line class="whisker" x1="78.49%" x2="85.25%" y1="51.23%" y2="51.23%"/>
+<circle cx="81.87%" cy="51.23%" r="5"/>
+<text x="78.49%" y="51.23%" text-anchor="end" dx="-.75em" dy="-0.36em">S3D8 GPTQ*</text>
+</g>
+<g class="point" color="#006e60">
+<title>S3D8 imatrix · 45.46% top-1 · 39.03 ± 0.79 tok/s</title>
+<line class="whisker" x1="77.85%" x2="83.95%" y1="55.93%" y2="55.93%"/>
+<circle cx="80.90%" cy="55.93%" r="5"/>
+<text x="77.85%" y="55.93%" text-anchor="end" dx="-.75em" dy="1.04em">S3D8 imatrix</text>
+</g>
+<g class="point" color="#4d627b">
+<title>Initial imatrix · 42.03% top-1 · 37.63 ± 3.44 tok/s</title>
+<line class="whisker" x1="62.27%" x2="88.70%" y1="87.66%" y2="87.66%"/>
+<circle cx="75.48%" cy="87.66%" r="5"/>
+<text x="62.27%" y="87.66%" text-anchor="end" dx="-.75em" dy="0.34em">Initial imatrix</text>
+</g>
+</svg>
+</div>
+<div class="axis-x">CPU decode (tok/s)</div>
+</figure>
+<p>S3D8 QAT trailed IQ2_S by 0.52 percentage points but decoded <strong>1.91× as fast</strong>. Bars show one standard deviation across ten <code>llama-bench</code> runs.</p>
+
 <table class="bench">
-<thead><tr><th scope="col">Full test</th><th scope="col">Bits/wt</th><th scope="col">PPL</th><th scope="col">Top-1</th><th scope="col">Prefill</th><th scope="col">Decode</th></tr></thead>
+<thead><tr><th scope="col">Full test</th><th scope="col">Bits/wt</th><th scope="col">PPL</th><th scope="col">Top-1</th><th scope="col">Prefill <span class="rate">(tok/s)</span></th><th scope="col">Decode <span class="rate">(tok/s)</span></th></tr></thead>
 <tbody>
 <tr><th scope="row">IQ2_S</th><td>2.69</td><td>10.46</td><td>50.22%</td><td>23.3</td><td>20.3</td></tr>
 <tr><th scope="row">S3D8 QAT</th><td>2.67</td><td>10.75</td><td>49.70%</td><td>176.4</td><td>38.7</td></tr>
 <tr class="focus"><th scope="row">S3D8 imatrix</th><td>2.67</td><td>14.00</td><td>45.46%</td><td>186.1</td><td>39.0</td></tr>
 <tr><th scope="row">S3D8 GPTQ*</th><td>2.67</td><td>14.42</td><td>45.97%</td><td>188.8</td><td>39.3</td></tr>
+<tr><th scope="row">Initial imatrix</th><td>2.67</td><td>18.70</td><td>42.03%</td><td>180.0</td><td>37.6</td></tr>
 </tbody></table>
-<p>* This GPTQ model quantizes only linear layers. Its BF16 input embeddings bring the total to 3.54 bits per parameter.</p>
+<p>* Bits/wt excludes input embeddings. GPTQ quantized only linear layers. Including its BF16 embeddings gives 3.54 bits per parameter.</p>
 
-<p>Our <strong>S3D8 imatrix</strong> model used 2.50 GiB of weights, compared with 3.31 GiB for GPTQ. It reduced PPL by 0.42 and trailed GPTQ by 0.51 points on top-1.</p>
+<p><strong>S3D8 imatrix</strong> used 2.50 GiB versus GPTQ’s 3.31 GiB and had 0.42 lower PPL.</p>
 
-<p>We tested more formats on the first four 512-token chunks. K formats share scales within groups of weights. IQ2 and IQ3 store indices into tables of weight patterns.</p>
+<p>On the first four 512-token chunks, we also tested K formats (group scales) and IQ formats (tables of weight patterns). Speed comes from separate CPU benchmarks.</p>
 <table class="bench">
-<thead><tr><th scope="col">First 4 chunks</th><th scope="col">Bits/wt</th><th scope="col">PPL</th><th scope="col">Top-1</th><th scope="col">Prefill</th><th scope="col">Decode</th></tr></thead>
+<thead><tr><th scope="col">First 4 chunks</th><th scope="col">Bits/wt</th><th scope="col">PPL</th><th scope="col">Top-1</th><th scope="col">Prefill <span class="rate">(tok/s)</span></th><th scope="col">Decode <span class="rate">(tok/s)</span></th></tr></thead>
 <tbody>
 <tr><th scope="row">F16</th><td>16.00</td><td>6.21</td><td>57.55%</td><td>23.4</td><td>12.7</td></tr>
 <tr><th scope="row">Q4_K_M</th><td>4.92</td><td>6.45</td><td>57.25%</td><td>59.9</td><td>35.6</td></tr>
@@ -148,46 +261,55 @@ tbody th { font-weight: 450; }
 <tr><th scope="row">IQ3_XXS</th><td>3.24</td><td>7.07</td><td>55.98%</td><td>17.0</td><td>15.1</td></tr>
 <tr><th scope="row">Q2_K</th><td>3.20</td><td>8.71</td><td>52.84%</td><td>41.3</td><td>32.8</td></tr>
 <tr><th scope="row">Q2_K + imatrix</th><td>3.20</td><td>8.19</td><td>53.33%</td><td>40.4</td><td>31.2</td></tr>
-<tr><th scope="row">IQ2_S</th><td>2.69</td><td>8.90</td><td>51.47%</td><td>23.3</td><td>20.5</td></tr>
-<tr><th scope="row">S3D8 QAT</th><td>2.67</td><td>9.48</td><td>52.45%</td><td>180.2</td><td>35.7</td></tr>
+<tr><th scope="row">IQ2_S</th><td>2.69</td><td>8.90</td><td>51.47%</td><td>23.3</td><td>20.3</td></tr>
+<tr><th scope="row">S3D8 QAT</th><td>2.67</td><td>9.48</td><td>52.45%</td><td>176.4</td><td>38.7</td></tr>
+<tr class="focus"><th scope="row">S3D8 imatrix</th><td>2.67</td><td>11.44</td><td>48.04%</td><td>186.1</td><td>39.0</td></tr>
 </tbody></table>
 </article>
 
 <article id="imatrix">
 <h2>S3D8 imatrix</h2>
-<p>We use calibration data to fit the centroids and row scales during quantization. The packed format and INT8 kernels stay the same.</p>
+<p>Our PTQ method aims to preserve each layer’s output. A weight error matters more when its input is large. In one feed-forward layer, <strong>one input channel out of 14,336 accounted for 98.57% of the summed squared activations</strong>.</p>
 
-<p>Tripling an input multiplies the squared error from a given weight by nine. We use an <strong>importance matrix</strong> (imatrix) to give more weight to columns with large inputs.</p>
+<p>We ran 8,192 WikiText-2 training tokens through the F16 decoder. For each of 224 linear layers, <code>llama-imatrix</code> measured the mean squared activation <i>h</i><sub>j</sub> of each input <i>x</i><sub>j</sub>. These values form the <strong>importance matrix</strong>. We use it only at conversion time. The packed format and INT8 kernels stay the same.</p>
 
-<p>We ran 8,192 WikiText-2 training tokens through the F16 decoder. For each input column in 224 linear layers, we saved its mean squared activation as its importance.</p>
-<p class="equation">Loss = ∑ importance × (weight − reconstructed weight)²</p>
-
-<p>Suppose magnitudes 2 and 8 share a centroid component and both row scales are 1. Equal importance gives 5. If the second column has nine times the importance, the weighted mean is <span style="white-space: nowrap">(2 + 9 × 8) / 10 = 7.4</span>. We store <strong>7</strong>.</p>
+<div class="equation pair" aria-label="Importance is the mean squared input. The layer output error is approximated by a weighted sum of squared weight errors.">
+<span><i>h</i><sub>j</sub> = mean(<i>x</i><sub>j</sub>²)</span>
+<span>Loss = ∑<sub>r,j</sub> <i>h</i><sub>j</sub> (<i>w</i><sub>rj</sub> − <i>s</i><sub>r</sub> <i>c</i><sub>rj</sub>)²</span>
+</div>
+<p>For row <i>r</i> and column <i>j</i>, we approximate magnitude <i>w</i> by row scale <i>s</i> times centroid component <i>c</i>. Signs stay fixed. This loss ignores input correlations. GPTQ uses them to adjust later columns for earlier errors.</p>
 
 <ol>
-<li>Set each row’s scale to its largest magnitude divided by 127. Divide the magnitudes by that scale, then cluster the resulting triplets into 32 centroids.</li>
-<li>Refit each centroid using its assigned weights. Then refit each row scale to minimise the same weighted error.</li>
-<li>Reassign each triplet to the closest centroid in the original weight units. Repeat this reassignment and refit three times.</li>
+<li>Set each row scale to the largest magnitude in that row divided by 127. Divide the magnitudes by their scales and cluster the normalised triplets into 32 centroids.</li>
+<li>Use weighted least squares to update each centroid component over its assigned weights, then each scale across its row. Round centroids to integers in [0, 127] and scales to BF16.</li>
+</ol>
+<div class="equation pair">
+<span><i>c</i> = <span class="frac"><span>∑ <i>h s w</i></span><span>∑ <i>h s</i>²</span></span></span>
+<span><i>s</i> = <span class="frac"><span>∑ <i>h c w</i></span><span>∑ <i>h c</i>²</span></span></span>
+</div>
+<ol start="3">
+<li>Reassign each triplet to its closest centroid in the original weight units and refit. Repeat for three rounds.</li>
 </ol>
 
-<p>All three weights share one input column. Its importance multiplies every candidate’s error equally, so it cancels during reassignment. It matters when fitting centroids and scales <strong>across columns</strong>.</p>
+<p>All 32 candidates for a triplet share one input, so its importance cancels when ranking them. It matters <strong>across columns</strong>. Suppose 2 and 8 share a centroid component and both scales are 1. Equal importance gives 5. A 1:9 ratio gives <span class="nowrap">(2 + 9 × 8) / 10 = 7.4</span>, stored as 7.</p>
 
-<p>We tested each step on the first four chunks with fixed Q4_K input embeddings and an S3D8 output layer.</p>
-<table>
+<p>These four-chunk tests kept the Q4_K input embeddings and S3D8 output layer fixed.</p>
+<table class="fit">
 <thead><tr><th scope="col">What we refitted</th><th scope="col">PPL</th><th scope="col">Top-1</th></tr></thead>
 <tbody>
 <tr><th scope="row">Direct S3D8, no calibration</th><td>422,169.19</td><td>0.0%</td></tr>
-<tr><th scope="row">Row scales</th><td>45.52</td><td>32.3%</td></tr>
-<tr><th scope="row">Centroids</th><td>16.76</td><td>42.8%</td></tr>
-<tr><th scope="row">Centroids and row scales</th><td>15.83</td><td>44.2%</td></tr>
+<tr><th scope="row">Centroids and scales, equal importance</th><td>29,108.19</td><td>1.0%</td></tr>
+<tr><th scope="row">Weighted row scales</th><td>45.52</td><td>32.3%</td></tr>
+<tr><th scope="row">Weighted centroids</th><td>16.76</td><td>42.8%</td></tr>
+<tr><th scope="row">Weighted centroids and scales</th><td>15.83</td><td>44.2%</td></tr>
 <tr class="focus"><th scope="row">Both, with three rounds of reassignment</th><td>10.84</td><td>47.7%</td></tr>
 </tbody></table>
 </article>
 
 <article id="embeddings">
 <h2>Input embeddings</h2>
-<p>A token ID selects an embedding row directly. Since there are no input activations to measure, we fit the embeddings from the weights alone.</p>
-<p>In the beginning-of-sequence token, one coordinate accounts for <strong>27% of the vector’s squared length</strong>. Our first fit shrank the vector to 70% of its original length.</p>
+<p>A token ID selects an embedding row directly. There are no input activations to measure here. Both imatrix models use the same 224 calibrated matrices and differ only in how we fit the input embeddings.</p>
+<p>The initial fit kept the original codebook and adjusted only indices and scales. It shrank the beginning-of-sequence vector to 70% of its original length. One coordinate alone accounted for <strong>27% of the original squared length</strong>.</p>
 
 <ol>
 <li>Set each row’s initial scale to its root mean square (RMS) divided by 12. This lets the largest magnitude, 127, represent 10.6 times the RMS.</li>
@@ -195,9 +317,10 @@ tbody th { font-weight: 450; }
 </ol>
 <p class="equation"><span class="triples">(<strong>127</strong>, 10, 10) &emsp; (10, <strong>127</strong>, 10) &emsp; (10, 10, <strong>127</strong>)</span></p>
 <ol start="3">
-<li>Choose the nearest centroid for each triplet. Rescale each row to restore its original length.</li>
+<li>Choose the nearest centroid for each normalised triplet. Set the final BF16 scale to restore the length of the original embedding <i>w</i> from its decoded INT8 vector <i>q</i>.</li>
 </ol>
 
+<p class="equation"><i>s</i> = ‖<i>w</i>‖<sub>2</sub> / ‖<i>q</i>‖<sub>2</sub></p>
 <p>On the full test, changing only the input embeddings <strong>cut perplexity by 25.1%</strong>, from 18.70 to 14.00. Top-1 accuracy rose from 42.03% to 45.46% at the same model size.</p>
 
 <figure class="scatter">
@@ -333,7 +456,7 @@ M145.4 161.0h.01 M166.7 142.3h.01 M192.2 120.2h.01" stroke="#bd500c" stroke-line
 <circle cx="396.8" cy="151.2" r="2" fill="#007766"/>
 <text x="232.0" y="297.0" fill="#192841" font-size="15" font-weight="650" text-anchor="middle">PPL before refitting</text></svg>
 </figure>
-<p>Perplexity fell in <strong>555 of 564 chunks</strong>, shown below the diagonal.</p>
+<p>Each dot is a 512-token chunk. PPL fell in <strong>555 of 564 chunks</strong> (below the diagonal). We used the first four to choose the method. Excluding the first eight, PPL still fell from 18.74 to 14.00.</p>
 </article>
 </main>
 </body>
